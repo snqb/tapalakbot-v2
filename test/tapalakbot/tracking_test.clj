@@ -6,6 +6,7 @@
             [tapalakbot.monitor.store :as store]
             [clj-harness.telegram :as tg]
             [tapalakbot.bot-state :as state]
+            [tapalakbot.alert-panel :as panel]
             [tapalakbot.tracking-ui :as ui]
             [tapalakbot.monitor.tracker :as tracker]
             [tapalakbot.agent-tracking :as agent]
@@ -207,13 +208,21 @@
       (finally
         (.delete (io/file path))))))
 
+(defn- panel-action [screen action]
+  (some (fn [button]
+          (let [data (get button "callback_data")]
+            (when (.startsWith ^String data (str "alert:" action ":")) data)))
+        (mapcat identity (get-in @screen [1 "inline_keyboard"]))))
+
 (deftest tracking-controls-cannot-cross-a-topic-or-consume-its-request
   (with-db
     (fn []
-      (with-redefs [state/pending-track-queries (atom {})
-                    tg/answer-callback-query (fn [& _])
-                    tg/send-rich-message (fn [& _] {"message_id" 1})]
-        (let [message {:chat-id -100 :user-id 42 :thread-id 17 :callback-id "callback"}
+      (let [screen (atom nil)]
+        (with-redefs [state/pending-track-queries (atom {})
+                      panel/show! (fn [_ _ view] (reset! screen view))
+                      tg/answer-callback-query (fn [& _])
+                      tg/send-rich-message (fn [& _] {"message_id" 1})]
+          (let [message {:chat-id -100 :user-id 42 :thread-id 17 :callback-id "callback" :msg-id 77}
               destination {:id (state/conversation-id message) :chat-id -100 :thread-id 17}
               button (ui/context-button (:id destination)
                                         {:user-want "iPhone 13" :queries ["iphone 13"]
@@ -225,15 +234,25 @@
           (ui/handle-callback! (assoc foreign :data data))
           (is (empty? (:tracks (tracking/manage! destination :list {}))))
           (ui/handle-callback! (assoc message :data data))
+          (is (empty? (:tracks (tracking/manage! destination :list {}))))
+          (let [enable (panel-action screen "enable")]
+            (ui/handle-callback! (assoc foreign :data enable))
+            (is (empty? (:tracks (tracking/manage! destination :list {}))))
+            (ui/handle-callback! (assoc message :data enable)))
           (let [track (first (:tracks (tracking/manage! destination :list {})))
                 pause (str "track_pause:" (:id track))]
             (is (= "iPhone 13" (:title track)))
             (is (= 20000 (:price_max track)))
             (is (store/seen-item? (:id track) 101))
+            (ui/handle-callback! (assoc message :data data))
+            (ui/handle-callback! (assoc message :data (panel-action screen "3")))
+            (is (= 24 (:notify_interval (store/get-track (:id track)))))
+            (ui/handle-callback! (assoc message :data (panel-action screen "enable")))
+            (is (= [3] (mapv :notify_interval (:tracks (tracking/manage! destination :list {})))))
             (ui/handle-callback! (assoc foreign :data pause))
             (is (= 1 (:enabled (store/get-track (:id track)))))
             (ui/handle-callback! (assoc message :data pause))
-            (is (= 0 (:enabled (store/get-track (:id track)))))))))))
+            (is (= 0 (:enabled (store/get-track (:id track))))))))))))
 
 (deftest an-in-flight-check-cannot-deliver-after-pause-stop-or-filter-edit
   (doseq [[action patch] [[:pause {}] [:stop {}] [:update {:price-max 100}]]]
@@ -303,20 +322,26 @@
 (deftest a-button-created-watch-keeps-followup-budget-changes-in-sync
   (with-db
     (fn []
-      (let [message {:chat-id -100 :user-id 42 :thread-id 17 :callback-id "create"}
+      (let [message {:chat-id -100 :user-id 42 :thread-id 17 :callback-id "create" :msg-id 88}
             id (state/conversation-id message)
             destination {:id id :chat-id -100 :thread-id 17}
             session (atom {})
+            screen (atom nil)
             bot (delay {:sessions (atom {id session})})]
         (conversation/remember-search! session {:user-want "iPhone 13" :queries ["iphone 13"]}
                                        {:cards [] :qb-result {:price-max 20000}})
         (force bot)
         (with-redefs [core/tapalakbot bot state/pending-track-queries (atom {})
+                      panel/show! (fn [_ _ view] (reset! screen view))
                       tg/answer-callback-query (fn [& _])
                       tg/send-rich-message (fn [& _] {"message_id" 1})]
           (let [button (ui/context-button id (conversation/current session))
                 data (get-in button ["inline_keyboard" 0 0 "callback_data"])]
             (ui/handle-callback! (assoc message :data data))
+            (ui/handle-callback! (assoc message :data (panel-action screen "budget")))
+            (is (true? (ui/handle-message! (assoc message :text "от 5 000 до 18 000"))))
+            (ui/handle-callback! (assoc message :data (panel-action screen "enable")))
+            (is (= [5000 18000] ((juxt :price-min :price-max) (conversation/current session))))
             (let [track (first (:tracks (tracking/manage! destination :list {})))]
               (agent/execute session destination {"action" "update" "id" (:id track)
                                                   "user_want" "iPhone 13 до 15000 сом"

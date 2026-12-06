@@ -11,26 +11,17 @@
            :image (str "https://img.example/" i ".jpg")})
         (range 1 (inc n))))
 
-(deftest long-refinements-remain-owned-and-keep-complete-intent
-  (let [owner "tg-42:-100:17"
-        query (str (apply str (repeat 12 "Компактная дорожка для ходьбы под столом. "))
-                   "Только сам тренажёр, не коврик.")
-        keyboard (delivery/results-keyboard query nil false owner {:cards (cards 1)})
-        callback (get-in keyboard ["inline_keyboard" 0 0 "callback_data"])
-        token (second (str/split callback #":" 2))]
-    (is (<= (alength (.getBytes callback "UTF-8")) 64))
-    (is (nil? (delivery/refinement-message "tg-42:-100:18" :cheaper token)))
-    (let [refined (delivery/refinement-message owner :cheaper token)]
-      (is (str/starts-with? (:text refined) query))
-      (is (= 9000 (:price-max refined)))
-      (is (contains? refined :price-min))
-      (is (nil? (:price-min refined))))
-    (is (nil? (delivery/refinement-message owner :cheaper token)))))
-
-(deftest currency-unknown-or-foreign-prices-cannot-set-a-kgs-refinement
-  (is (nil? (delivery/results-keyboard
-             "товар" nil false "tg-42"
-             {:cards [{:price 100 :currency "USD"} {:price nil :currency "KGS"}]}))))
+(deftest results-offer-only-view-controls-and-owned-alert-setup
+  (let [alert {"text" "🔔" "callback_data" "alert:owned-token"}
+        keyboard (delivery/results-keyboard
+                  "cursor" true
+                  {:cards (cards 1) :alert-keyboard {"inline_keyboard" [[alert]]}})
+        buttons (mapcat identity (get keyboard "inline_keyboard"))]
+    (is (= alert (get-in keyboard ["inline_keyboard" 0 1])))
+    (is (= "page:cursor" (get-in keyboard ["inline_keyboard" 0 0 "callback_data"])))
+    (is (= #{"page:cursor" "sort:price-asc:cursor" "sort:price-desc:cursor"
+             "sort:relevance:cursor" "alert:owned-token"}
+           (set (map #(get % "callback_data") buttons))))))
 
 
 (deftest failed-rich-media-retries-with-all-links-and-without-media

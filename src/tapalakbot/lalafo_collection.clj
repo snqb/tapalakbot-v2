@@ -75,7 +75,10 @@
                         (get item "priceKgs")
                         (get item "price_kgs_equivalent"))]
       (when (and (some? id) url)
-        {"id" id
+        (merge (select-keys item ["year" "mileage" "engine" "engine_volume"
+                                  "gearbox" "transmission" "fuel" "fuel_type"
+                                  "body_type" "drive" "color" "colour" "brand" "model"])
+               {"id" id
          "title" (if (string? title) title (str title))
          "desc" (if (string? desc) desc (str desc))
          "price" (get item "price")
@@ -88,7 +91,7 @@
          "condition" (get item "condition")
          "params" (or (get item "params")
                        (get item "parameters")
-                       (get item "attributes"))}))))
+                       (get item "attributes"))})))))
 
 (defn round-robin-items
   "Interleave page result item vectors in query order, preserving each page order."

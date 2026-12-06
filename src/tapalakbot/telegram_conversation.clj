@@ -9,6 +9,7 @@
             [tapalakbot.result-delivery :as delivery]
             [tapalakbot.result-order :as result-order]
             [tapalakbot.result-store :as result-store]
+            [tapalakbot.render :as render]
             [tapalakbot.tracking-ui :as tracking-ui]))
 
 (defn ensure-topic!
@@ -98,15 +99,15 @@
             sort-mode (or (:sort-mode result) result-order/default-mode)
             pool (result-order/order-cards (vec (or (seq (:pool result)) (:cards result) []))
                                             sort-mode)
-            cards (vec (take result-store/page-size pool))
             context {:query query :cards pool :selection (:selection result)
                      :collection (:collection result) :sort-mode sort-mode
-                     :cache-created-at (:cache-created-at result)}
+                     :cache-created-at (:cache-created-at result)
+                     :alert-keyboard (when (= :ok (:search-status result))
+                                       (tracking-ui/context-button session-id (:request result)))}
+            cards (render/result-page pool (assoc context :pool-count (count pool)))
             cursor (when (seq cards)
                      (result-store/cache-result-pool! session-id query pool (count cards) context))
-            keyboard (when cursor
-                       (delivery/results-keyboard query cursor (> (count pool) (count cards))
-                                                  session-id context))
+            keyboard (delivery/results-keyboard cursor (> (count pool) (count cards)) context)
             reply {:mode (if (seq cards) :shortlist :no-results)
                    :intro (or (safe-agent-text (:text result) pool
                                                (get-in result [:request :advice :sources])) "")
@@ -120,10 +121,7 @@
         (when (seq cards) (core/remember-view! session-id cards))
         ;; A clarification or subscription operation must not rename a purchase topic.
         (when (and (:query result) (= :ok (:search-status result)))
-          (rename-topic! chat-id thread-id (:query result))
-          (when-let [button (tracking-ui/context-button session-id (:request result))]
-            (tg/send-message chat-id "Новые подходящие объявления можно получать в этой беседе."
-                             :reply_markup button :thread-id thread-id)))
+          (rename-topic! chat-id thread-id (:query result)))
         (log/info :conversation-delivered :session-id session-id
                   :cards (count cards) :pool (count pool) :search-status (:search-status result)))
       (catch Exception e

@@ -34,8 +34,7 @@
               :url "https://lalafo.kg/123" :tier :good :condition "хороший"}
         html (r/render-card card)]
     (is (str/includes? html "iPhone 13 128GB"))
-    (is (str/includes? html "25 000"))
-    (is (str/includes? html "KGS"))
+    (is (str/includes? html "25 000 сом"))
     (is (str/includes? html "lalafo.kg"))
     (is (str/includes? html "href="))
     (is (str/includes? html "хороший"))))
@@ -95,70 +94,80 @@
     (is (not (str/includes? html "| ---")))
     (is (not (str/includes? html "==")))))
 
-(deftest native-results-keep-links-outside-tables-for-android
+(deftest every-result-keeps-its-own-photo-facts-and-action
   (let [cards (mapv (fn [n]
                       {:title (str "MacBook " n)
-                       :price (+ 30000 (* n 1000))
-                       :currency "KGS"
-                       :url (str "https://lalafo.kg/ad/" n)
-                       :city "Бишкек"
-                       :tier :good})
+                       :price 8000 :currency "KGS" :platform :lalafo
+                       :image (if (odd? n) "not-a-photo" nil)
+                       :images [(str "https://img.example/" n ".jpg")]
+                       :desc (str "Продаю с зарядкой " n ".")
+                       :params [["Память" (str n " ГБ")]]
+                       :url (str "https://lalafo.kg/ad/" n)})
                     (range 1 10))
-        html (r/render-results-rich cards)]
-    (is (not (str/includes? html "<table")))
-    (is (= 6 (count (re-seq #"<h3>" html))))
-    (is (str/includes? html
-                       "<a href=\"https://lalafo.kg/ad/9\">Открыть объявление →</a>"))
-    (is (not (str/includes? html "━━━━━━━━━━━━━━━")))))
+        html (r/render-results-rich cards)
+        sections (rest (str/split html #"<h3>"))]
+    (is (= 9 (count sections)))
+    (is (not (str/includes? html "slideshow")))
+    (doseq [[card section] (map vector cards sections)]
+      (is (str/includes? section (first (:images card))))
+      (is (= 1 (count (re-seq #"<img " section))))
+      (is (str/includes? section "<b>Продавец:</b>"))
+      (is (str/includes? section (:desc card)))
+      (is (str/includes? section (get-in card [:params 0 1])))
+      (is (str/includes? section "</table>"))
+      (is (< (.indexOf section "</table>") (.indexOf section (:url card)))))))
 
-(deftest native-results-embed-six-top-images-in-rich-slideshow
-  (let [cards (mapv (fn [n]
-                      {:title (str "MacBook " n)
+(deftest sparse-card-shows-a-second-whole-seller-statement
+  (let [qualified "Прямая строчка работает, обратный ход не проверял."
+        html (r/render-results-rich [{:title "Швейная машина" :price 5000 :currency "KGS"
+                                      :desc (str "Продаю машинку\n" qualified "\nСамовывоз.")}])]
+    (is (str/includes? html (str "<b>Продавец:</b> Продаю машинку. " qualified)))))
+
+(deftest overflow-characteristics-remain-available-in-their-own-card
+  (let [params (mapv #(vector (str "Поле " %) (str "Значение " %)) (range 1 12))
+        reason (str "По словам продавца, комплект полный. " (apply str (repeat 15 "Описание. "))
+                    "По фото наличие блока питания не подтверждено.")
+        html (r/render-results-rich [{:title "Терминал" :params params
+                                      :recommendation {:reason reason :checks ["Сверить серийный номер."]}}])]
+    (is (str/includes? html reason))
+    (is (str/includes? html "Сверить серийный номер."))
+    (is (< (.indexOf html "Значение 1") (.indexOf html "<details>")
+           (.indexOf html "Значение 10")))
+    (is (every? #(str/includes? html (str (second %) "</td>")) params))))
+
+(deftest oversized-cards-paginate-without-dropping-links-or-cutting-claims
+  (let [reason (apply str (repeat 2000 "я"))
+        cards (mapv (fn [n]
+                      {:result-index (+ 40 n) :id n :title (str "Модель №" n)
                        :url (str "https://lalafo.kg/ad/" n)
-                       :image (str "https://img.example/" n ".jpg")})
-                    (range 1 9))
-        html (r/render-results-rich cards)]
-    (is (str/includes? html "<tg-slideshow>"))
-    (is (= 6 (count (re-seq #"<img src=" html))))
-    (is (str/includes? html "<img src=\"https://img.example/1.jpg\"/>"))
-    (is (not (str/includes? html "https://img.example/7.jpg")))))
+                       :recommendation {:reason reason :checks ["Наличие не подтверждено."]}})
+                    (range 25))
+        opts {:prefix-html "<p>Уведомление</p>" :pool-count 25 :sort-mode :relevance}
+        first-page (r/result-page cards opts)]
+    (is (< 0 (count first-page) 20))
+    (is (= (subvec cards 0 (count first-page)) first-page))
+    (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich cards opts)))
+    (loop [remaining cards]
+      (when (seq remaining)
+        (let [page (r/result-page remaining opts) html (r/render-results-rich page opts)]
+          (is (seq page))
+          (is (< (alength (.getBytes html "UTF-8")) 32768))
+          (is (< (count (re-seq #"<[a-z]" html)) 500))
+          (is (str/starts-with? html (:prefix-html opts)))
+          (is (= (mapv :url page) (mapv second (re-seq #"<a href=\"([^\"]+)\"" html))))
+          (doseq [card page] (is (str/includes? html (str "<h3>" (:result-index card) ". "))))
+          (when (seq page) (recur (subvec remaining (count page)))))))))
 
-(deftest native-vehicle-results-show-decision-details-and-source
-  (let [html (r/render-results-rich
-              [{:title "Toyota Camry 70"
-                :price 1850000
-                :currency "KGS"
-                :url "https://lalafo.kg/ads/toyota-camry-70"
-                :platform :lalafo
-                :year 2019
-                :mileage 75000
-                :engine 2.5
-                :gearbox "автомат"
-                :city "Бишкек"}])]
-    (is (str/includes? html "2019 г. · 75 000 км · 2.5 л · автомат · 📍 Бишкек"))
-    (is (str/includes? html
-                       "<a href=\"https://lalafo.kg/ads/toyota-camry-70\">Открыть на Lalafo.kg →</a>"))
-    (is (str/includes? html "<footer>Источник: Lalafo.kg</footer>"))))
-
-(deftest twenty-rich-results-fit-the-telegram-message-budget
-  (let [cards (mapv (fn [n]
-                      {:title (str "Toyota Camry 70 — надёжный автомобиль " n)
-                       :price (+ 1500000 (* n 1000))
-                       :currency "KGS"
-                       :url (str "https://lalafo.kg/ads/toyota-camry-70-" n)
-                       :image (str "https://images.lalafo.kg/camry-" n ".webp")
-                       :platform :lalafo
-                       :year 2020
-                       :mileage (+ 50000 n)
-                       :engine 2.5
-                       :gearbox "автомат"
-                       :city "Бишкек"})
-                    (range 20))
-        html (r/render-results-rich cards)]
-    (is (< (count html) 32768))
-    (is (= 20 (count (re-seq #"<a href=" html))))
-    (is (= 6 (count (re-seq #"<h3>" html))))
-    (is (= 6 (count (re-seq #"<img src=" html))))))
+(deftest pathological-singleton-is-readable-without-mutating-its-source
+  (let [many (mapv (fn [n] [(str "Характеристика " n) (apply str (repeat 80 "🙂"))]) (range 400))
+        card {:result-index 23 :title "Большой источник" :params many
+              :url "https://lalafo.kg/ad/large" :image "https://img.example/original.jpg"}
+        page (r/result-page [card] {}) html (r/render-results-rich page)]
+    (is (= [card] page))
+    (is (< (alength (.getBytes html "UTF-8")) 32768))
+    (is (< (count (re-seq #"<[a-z]" html)) 500))
+    (is (every? #(str/includes? html %) [(:url card) (:image card) "23. Большой источник"
+                                        "Характеристика 0" "не полностью"]))))
 
 (deftest missing-currency-is-not-labelled-as-kgs
   (let [html (r/render-results-rich [{:title "Товар" :price 1000 :currency nil}])]
@@ -187,7 +196,7 @@
                            :warnings ["Состояние в источнике не указано."]}}])]
     (is (= 1 (count (re-seq #"Б/у" html))))
     (is (empty? (re-seq #"⚠️" html)))
-    (is (str/includes? html "memory: 128 GB"))))
+    (is (str/includes? html "<td>memory</td><td>128 GB</td>"))))
 
 (deftest explicit-defect-stays-visible-despite-a-generic-source-condition
   (let [html (r/render-results-rich
@@ -195,5 +204,5 @@
                 :condition "new"
                 :url "https://lalafo.kg/ad/defect"
                 :decision {:fit :direct :condition :damaged :warnings []}}])]
-    (is (str/includes? html "⚠️"))
+    (is (str/includes? html "повреждения или неисправности"))
     (is (str/includes? html "https://lalafo.kg/ad/defect"))))

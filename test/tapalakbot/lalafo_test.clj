@@ -46,6 +46,19 @@
     (is (= "Бишкек" (get got "city")))
     (is (= {"memory" "128 GB"} (get got "params")))))
 
+(deftest normalization-retains-source-characteristics-and-original-fields
+  (let [params [{"name" "Объём" "value" {"value" "2.0" "unit" "л"}}]
+        raw (item "car" :description "Полное описание\nПробег: 100 км"
+                  :params params :year 2020 :mileage "100 км"
+                  :engine "2.0 л" :gearbox "автомат" :price 450000
+                  :price_kgs 450000 :currency "KGS")
+        got (collection/normalize-item raw)]
+    (is (= params (get got "params")))
+    (is (= (get raw "description") (get got "desc")))
+    (doseq [k ["year" "mileage" "engine" "gearbox" "price" "price_kgs" "currency"]]
+      (is (= (get raw k) (get got k))))
+    (is (= "https://lalafo.kg/item/car" (get got "url")))))
+
 (deftest deduplicates-and-round-robins-before-cap
   (let [result (parsed-search {["a" 1] (page-result [(item "a") (item "b") (item "c")])
                               ["b" 1] (page-result [(item "d") (item "a") (item "e")])}

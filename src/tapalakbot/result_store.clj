@@ -2,7 +2,8 @@
    "Bounded, expiring state for listing drill-down and deterministic pagination."
    (:require [clojure.string :as str]
              [clojure.tools.logging :as log]
-             [tapalakbot.result-order :as result-order]))
+             [tapalakbot.result-order :as result-order]
+             [tapalakbot.render :as render]))
 
 (def candidate-pool-limit 200)
 (def page-size 20)
@@ -132,7 +133,10 @@
                                 (assoc card :result-index (inc index)))
                               (range)
                               (result-order/order-cards (:source-pool state) mode))
-                end (min (count ordered) (max 0 (int requested-page-size)))
+                page (render/result-page (take requested-page-size ordered)
+                                         (assoc (:context state)
+                                                :pool-count (count ordered) :sort-mode mode))
+                end (count page)
                 next-id (fresh-cursor-id)
                 next-state (assoc state
                                   :cards ordered
@@ -175,7 +179,12 @@
          complete? {:status :exhausted :total (count (:cards state))}
          :else
          (let [start (:offset state)
-               end (min (count (:cards state)) (+ start requested-page-size))
+               remaining (subvec (:cards state) start)
+               cards (render/result-page
+                      (take requested-page-size remaining)
+                      (assoc (:context state) :pool-count (count (:cards state))
+                             :sort-mode (:sort-mode state)))
+               end (+ start (count cards))
                page {:status :page
                      :cards (subvec (:cards state) start end)
                      :query (:query state)

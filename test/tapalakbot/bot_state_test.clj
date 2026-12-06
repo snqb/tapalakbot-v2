@@ -28,10 +28,12 @@
   (is (= {:text "latest"} (state/take-pending! "tg-42")))
   (is (nil? (state/take-pending! "tg-42"))))
 
-(deftest tracking-query-enforces-conversation-and-single-use
+(deftest tracking-query-is-owned-and-reusable-until-expiry
   (reset! state/pending-track-queries {})
   (let [request {:title "iPhone 13" :price-max 20000}
         callback-id (state/cache-track-query! "tg-42:-100:17" request)]
-    (is (nil? (state/take-track-query! "tg-42:-100:18" callback-id)))
-    (is (= request (state/take-track-query! "tg-42:-100:17" callback-id)))
-    (is (nil? (state/take-track-query! "tg-42:-100:17" callback-id)))))
+    (is (nil? (state/track-query "tg-42:-100:18" callback-id)))
+    (is (= request (state/track-query "tg-42:-100:17" callback-id)))
+    (is (= request (state/track-query "tg-42:-100:17" callback-id)))
+    (swap! state/pending-track-queries assoc-in [callback-id :created-at] 0)
+    (is (nil? (state/track-query "tg-42:-100:17" callback-id)))))

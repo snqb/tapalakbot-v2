@@ -1,6 +1,5 @@
 (ns tapalakbot.bot-state
-  "Expiring user preferences, conversation serialization, and callback state."
-  (:require [clojure.string :as str]))
+  "Expiring user preferences, conversation serialization, and callback state.")
 
 (def ^:private state-ttl-ms (* 24 60 60 1000))
 (def ^:private track-query-ttl-ms (* 2 60 60 1000))
@@ -17,9 +16,6 @@
   "Opaque callback ID to immutable tracking-query ownership."
   (atom {}))
 
-(def pending-refinements
-  "Opaque price-refinement callback IDs scoped to a conversation."
-  (atom {}))
 
 
 (defn- expired?
@@ -103,17 +99,20 @@
         callback-id (str (random-uuid))]
     (swap! pending-track-queries
            (fn [queries]
-             (-> (into {}
-                       (remove (fn [[_ {:keys [created-at]}]]
-                                 (expired? now created-at track-query-ttl-ms)))
-                       queries)
-                 (assoc callback-id {:owner-id owner-id
-                                     :request request
-                                     :created-at now}))))
+             (let [fresh (into {}
+                               (remove (fn [[_ {:keys [created-at]}]]
+                                         (expired? now created-at track-query-ttl-ms)))
+                               queries)
+                   retained (if (< (count fresh) 512)
+                              fresh
+                              (into {} (take-last 511 (sort-by (comp :created-at val) fresh))))]
+               (assoc retained callback-id {:owner-id owner-id
+                                            :request request
+                                            :created-at now}))))
     callback-id))
 
-(defn take-track-query!
-  "Consume a fresh request only in its originating conversation."
+(defn track-query
+  "Read a fresh owned search without consuming its reusable alert opener."
   [owner-id callback-id]
   (let [{owner :owner-id request :request created-at :created-at :as entry}
         (get @pending-track-queries callback-id)
@@ -122,34 +121,5 @@
                                    created-at
                                    track-query-ttl-ms)))]
     (when (and entry (= owner owner-id) fresh?)
-      (swap! pending-track-queries dissoc callback-id)
       request)))
 
-(defn cache-refinement!
-  "Cache a conversation-owned refinement context and return its callback ID."
-  [owner-id context]
-  (let [now (System/currentTimeMillis)
-        callback-id (subs (str/replace (str (random-uuid)) "-" "") 0 12)]
-    (swap! pending-refinements
-           (fn [entries]
-             (let [fresh (into {}
-                               (remove (fn [[_ {:keys [created-at]}]]
-                                         (expired? now created-at track-query-ttl-ms)))
-                               entries)]
-               (assoc fresh callback-id {:owner-id owner-id
-                                         :context context
-                                         :created-at now}))))
-    callback-id))
-
-(defn take-refinement!
-  "Consume a fresh refinement callback only for its owning conversation."
-  [owner-id callback-id]
-  (let [{entry-owner :owner-id context :context created-at :created-at
-         :as entry} (get @pending-refinements callback-id)
-        fresh? (and created-at
-                    (not (expired? (System/currentTimeMillis)
-                                   created-at
-                                   track-query-ttl-ms)))]
-    (when (and entry (= owner-id entry-owner) fresh?)
-      (swap! pending-refinements dissoc callback-id)
-      context)))

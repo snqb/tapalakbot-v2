@@ -4,59 +4,31 @@
     [clj-harness.telegram :as tg]
     [clojure.string :as str]
     [clojure.tools.logging :as log]
-    [tapalakbot.bot-state :as state]
     [tapalakbot.render :as render]
-    [tapalakbot.result-order :as result-order]
-    [tapalakbot.search :as search]))
-
-(defn- refinement-budgets [cards]
-  (let [prices (->> cards (keep search/card-price-kgs) (filter pos?) sort vec)]
-    (when (seq prices)
-      (let [median (double (nth prices (quot (count prices) 2)))]
-        {:cheaper (long (Math/floor (* 0.9 median)))
-         :dearer (long (Math/ceil (* 1.1 median)))}))))
+    [tapalakbot.result-order :as result-order]))
 
 (defn- sort-control-label [mode active?]
   (str (when active? "✓ ") (result-order/mode-label mode)))
 
- (defn results-keyboard
-   "Create owned pagination, sorting and budget controls for a complete pool."
-   [query cursor-id has-more owner-id context]
-   (let [context (assoc context :query query)
-         active-mode (or (:sort-mode context) result-order/default-mode)
-         budgets (refinement-budgets (:cards context))
-         sort-row (when cursor-id
-                    (mapv (fn [mode]
-                            {"text" (sort-control-label mode (= mode active-mode))
-                             "callback_data" (str "sort:" (name mode) ":" cursor-id)})
-                          (cond-> [:price-asc :price-desc :relevance]
-                            (some :recommendation (:cards context)) (conj :recommended))))
-         rows (cond-> []
-                (and has-more cursor-id)
-                (conj [{"text" "Следующая страница"
-                        "callback_data" (str "page:" cursor-id)}])
-                sort-row
-                (conj sort-row)
-                (seq budgets)
-                (conj (mapv (fn [[direction bound]]
-                              {"text" (str "Найти " bound " "
-                                           (render/format-price (get budgets direction)) " сом")
-                               "callback_data" (str (name direction) ":"
-                                                    (state/cache-refinement! owner-id context))})
-                            [[:cheaper "до"] [:dearer "от"]])))]
-     (when (seq rows) {"inline_keyboard" rows})))
-
-(defn refinement-message
-  "Consume only an owned callback and return an authoritative replacement budget."
-  [owner-id direction callback-token]
-  (when-let [{:keys [query cards]} (state/take-refinement! owner-id callback-token)]
-    (when-let [budget (get (refinement-budgets cards) direction)]
-      (merge {:text (str query "\nПокажи варианты "
-                         (if (= direction :cheaper) "дешевле: до " "дороже: от ")
-                         budget " сом.")}
-             (if (= direction :cheaper)
-               {:price-min nil :price-max budget}
-               {:price-min budget :price-max nil})))))
+(defn results-keyboard
+  "Attach cached view controls and the owned alert setup to this result document."
+  [cursor-id has-more context]
+  (let [active-mode (or (:sort-mode context) result-order/default-mode)
+        navigation (cond-> []
+                     (and has-more cursor-id)
+                     (conj {"text" "Ещё объявления" "callback_data" (str "page:" cursor-id)}))
+        navigation (into navigation
+                         (mapcat identity (get-in context [:alert-keyboard "inline_keyboard"])))
+        sort-row (when cursor-id
+                   (mapv (fn [mode]
+                           {"text" (sort-control-label mode (= mode active-mode))
+                            "callback_data" (str "sort:" (name mode) ":" cursor-id)})
+                         (cond-> [:price-asc :price-desc :relevance]
+                           (some :recommendation (:cards context)) (conj :recommended))))
+        rows (cond-> []
+               (seq navigation) (conj navigation)
+               (seq sort-row) (conj sort-row))]
+    (when (seq rows) {"inline_keyboard" rows})))
 
 (defn- attempt [kind f]
   (try
@@ -89,19 +61,17 @@
      (when-not (str/blank? intro)
        (or (attempt :markdown
                     #(tg/send-md chat-id intro
-                                 :reply_markup (when-not (seq cards) keyboard)
                                  :thread-id thread-id))
            (attempt :plain
                     #(tg/send-message chat-id intro :parse-mode nil
-                                      :reply_markup (when-not (seq cards) keyboard)
                                       :thread-id thread-id))))
-     (when (or (seq cards) selection)
+     (when (or (seq cards) selection keyboard)
        (let [rich-send (fn [images?]
                          (tg/send-rich-message
                           chat-id :html (render/render-results-rich
                                          cards (assoc card-opts :include-images? images?))
                           :preview false
-                          :reply-markup (when (seq cards) keyboard)
+                          :reply-markup keyboard
                           :thread-id thread-id))]
          (or (attempt :rich-media #(rich-send true))
              (attempt :rich-text #(rich-send false))

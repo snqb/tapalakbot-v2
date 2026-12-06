@@ -14,7 +14,12 @@
         image-url (fn [image]
                     (if (string? image) image
                         (or (get image "original_url") (get image "thumbnail_url"))))]
-    {:id (get item "id")
+    (merge
+     (into {} (map (fn [[k v]] [(keyword k) v]))
+           (select-keys item ["year" "mileage" "engine" "engine_volume"
+                              "gearbox" "transmission" "fuel" "fuel_type"
+                              "body_type" "drive" "color" "colour" "brand" "model"]))
+     {:id (get item "id")
      :title (get item "title")
      :desc (or (get item "desc") (get item "description") "")
      :price (get item "price")
@@ -26,7 +31,7 @@
      :images (vec (keep image-url images))
      :city (get item "city")
      :condition (get item "condition")
-     :params (get item "params")}))
+      :params (get item "params")})))
 
 (defn dedup-cards
   "Deduplicate source IDs/URLs while retaining distinct offers for the same model."

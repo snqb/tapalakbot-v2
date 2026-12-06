@@ -142,7 +142,7 @@
                 :sort-mode sort-mode
                 :pool-count total}
                {:keyboard (delivery/results-keyboard
-                           query cursor-id has-more owner-id context)
+                           cursor-id has-more context)
                 :thread-id thread-id}))
             (t/remember-view! owner-id cards))
           (answer-stale-result! callback-id)))
@@ -162,12 +162,11 @@
                                       :text (str "Показываю " start "–" end " из " total))
             (delivery/send-reply!
              chat-id
-             {:intro (str "## Ещё варианты\nПозиции " start "–" end " из " total ".")
+             {:intro ""
               :cards cards :selection (:selection context) :collection (:collection context)
               :sort-mode sort-mode :pool-count total}
              {:keyboard (delivery/results-keyboard
-                         query cursor-id has-more owner-id
-                         (or context {:query query :cards cards}))
+                         cursor-id has-more (or context {:query query :cards cards}))
               :thread-id thread-id})
             (t/remember-view! owner-id cards)
             (log/info :result-page-sent :user owner-id :start start :end end
@@ -186,25 +185,6 @@
                                        :thread-id thread-id
                                        :text (str "найди ещё " query)}))
 
-    ;; === PRICE REFINEMENTS ===
-      (re-matches #"(cheaper|dearer):(.+)" data)
-      (let [[_ direction-token callback-token] (re-matches #"(.+?):(.+)" data)
-            direction (keyword direction-token)
-            owner-id (state/conversation-id {:chat-id chat-id
-                                             :user-id user-id
-                                             :thread-id thread-id})]
-        (if-let [refined (delivery/refinement-message owner-id direction callback-token)]
-          (do
-            (tg/answer-callback-query callback-id
-                                      :text (str "Ищу "
-                                                 (if (= direction :cheaper) "до " "от ")
-                                                 (render/format-price
-                                                  (or (:price-max refined) (:price-min refined)))
-                                                 " сом…"))
-            (conversation/handle-message! (merge {:chat-id chat-id :user-id user-id
-                                         :thread-id thread-id}
-                                        refined)))
-          (answer-stale-result! callback-id)))
 
     ;; === DRILL-DOWN: Show detailed ad ===
       (re-matches #"ad:(\d+)" data)
@@ -251,6 +231,7 @@
                     (or (:thread-id msg)
                         (conversation/ensure-topic! chat-id user-uid topic-name)))
         session-id (state/conversation-id (assoc msg :thread-id thread-id))]
+    (tracking-ui/clear-draft! session-id)
     (hc/reset-session! @t/tapalakbot session-id)
     (let [stats (monitor/fetch-categories)
           cats (:categories stats)
@@ -273,6 +254,7 @@
 (defn- handle-reset [{:keys [chat-id user-id] :as msg}]
   (let [user-uid (str "tg-" user-id)
         current-id (state/conversation-id msg)]
+    (tracking-ui/clear-draft! current-id)
     (hc/reset-session! @t/tapalakbot current-id)
     (state/store-pending! current-id nil)
     (let [topic-name (str "🔄 " (.format (java.time.LocalDateTime/now)
@@ -281,6 +263,7 @@
                       (conversation/ensure-topic! chat-id user-uid topic-name))
           session-id (state/conversation-id (assoc msg :thread-id thread-id))]
       (when (not= current-id session-id)
+        (tracking-ui/clear-draft! session-id)
         (hc/reset-session! @t/tapalakbot session-id))
       (send-menu! chat-id "🗑️ Контекст очищен. Начнём заново!"
                   (when thread-id {:thread-id thread-id}))))
@@ -354,6 +337,8 @@
               "/reset" (handle-reset parsed)
               "/tracking" (handle-tracking parsed)
               nil))
+
+          (tracking-ui/handle-message! parsed) nil
 
           (get fast-responses (str/lower-case text))
           (tg/send-md (:chat-id parsed)

@@ -85,3 +85,25 @@
     (is (= ["answerCallbackQuery" "answerCallbackQuery" "answerCallbackQuery"]
            (mapv first @calls)))
     (is (zero? @agent-calls))))
+
+(deftest empty-success-offers-alert-setup-without-a-result-cursor
+  (let [sent (atom [])]
+    (with-redefs-fn
+      {#'t/ask-stream (fn [& _]
+                       {:text "" :cards [] :pool [] :query "планшет"
+                        :search-status :ok :selection {:input-count 0}
+                        :request {:task-id "empty-search" :user-want "планшет"
+                                  :queries ["планшет"] :price-max 5000}})
+       #'tg/send-message (fn [& _] {"message_id" 1})
+       #'tg/send-md (fn [& _] {"ok" true})
+       #'tg/call (fn [method body]
+                   (when (= "sendRichMessage" method) (swap! sent conj body))
+                   {"ok" true "result" {"message_id" 2}})
+       #'tg/edit-message (fn [& _])
+       #'tg/delete-message (fn [& _])
+       #'conversation/rename-topic! (fn [& _])}
+      #(conversation/handle-message!
+        {:chat-id -100 :user-id 42 :thread-id 19 :text "планшет до 5000"}))
+    (let [buttons (mapcat identity (get-in (last @sent) ["reply_markup" "inline_keyboard"]))]
+      (is (= ["🔔"] (mapv #(get % "text") buttons)))
+      (is (= 19 (get (last @sent) "message_thread_id"))))))

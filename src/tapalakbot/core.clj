@@ -12,6 +12,7 @@
             [tapalakbot.locations :as locations]
             [tapalakbot.result-store :as result-store]
             [tapalakbot.result-order :as result-order]
+            [tapalakbot.render :as render]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.tools.logging :as log]))
@@ -97,6 +98,7 @@ user_want содержит только требования пользоват�
 После выбора дай один короткий абзац о направлении покупки и главной неизвестности. Факты конкретных объявлений и наблюдения по фото оставь в карточках: финальный текст не имеет привязки к одному объявлению и не должен переносить признаки между кандидатами.
 Подробные причины и проверки записывай в recommend_results — они появятся в карточках; не дублируй их длинным руководством в ответе.
 reason — осторожная гипотеза «стоит проверить, потому что…», а не обещание надёжности, плавного хода или качества сборки.
+Проверки формулируй как короткий вопрос продавцу или действие при осмотре; называй сам предмет вместо «данного устройства».
 Численные характеристики конкретной модели не выводи из общей статьи или имени модели. Отсутствующее остаётся неизвестным.
 Можно обсуждать марки, модели и номера рекомендаций, но не переписывай каталог и не придумывай характеристики.
 Ссылки на исследования обозначай отдельными точными маркерами [[r1]] [[r2]] из инструмента, не объединяй их внутри скобок.
@@ -418,7 +420,11 @@ reason — осторожная гипотеза «стоит проверить
                 (filterv #(contains? accepted-ids (:id %)) (or (:cards checked) @cards))
                 [])
          selected (when selected (assoc selected :cards pool))
-         page (vec (take result-store/page-size pool))]
+         page (render/result-page pool {:selection (:selection selected)
+                                        :collection (:collection selected)
+                                        :pool-count (count pool)
+                                        :sort-mode (if (some :recommendation pool)
+                                                     :recommended result-order/default-mode)})]
      (when checked
        (swap! session update "messages"
               (fn [messages]
@@ -454,16 +460,20 @@ reason — осторожная гипотеза «стоит проверить
 
 (defn remember-tracking!
   "Link confirmed controls without replacing an unrelated active buying request."
-  [user-id {:keys [status track]}]
+  [user-id {:keys [status track origin-task-id origin-spec]}]
   (when (and track (realized? tapalakbot))
     (let [bot @tapalakbot]
       (when-let [session (get @(:sessions bot) user-id)]
-        (let [request (conversation/current session)]
+        (let [request (conversation/current session)
+              same-task? (and origin-task-id (= origin-task-id (:task-id request)))]
           (when (or (= (:tracking-id request) (:id track))
-                    (and (contains? #{:created :existing} status)
-                         (= (some-> (:user-want request) str/trim) (:title track))))
-            (conversation/remember-tracking! session {} (when-not (= :stopped status) (:id track))
-                                             (and (not= :stopped status) (= 1 (:enabled track))) false)
+                    (and (contains? #{:created :existing} status) same-task?))
+            (conversation/remember-tracking!
+             session (if same-task?
+                       (select-keys origin-spec [:price-min :price-max :city-id :queries :excluded-ids])
+                       {})
+             (when-not (= :stopped status) (:id track))
+             (and (not= :stopped status) (= 1 (:enabled track))) false)
             (when-let [save (:on-save bot)] (save user-id session))))))))
 
 (defn -main [& args]

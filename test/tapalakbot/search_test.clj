@@ -4,6 +4,20 @@
             [tapalakbot.jev :as jev]
             [tapalakbot.search :as search]))
 
+(deftest card-retains-source-characteristics-without-changing-authoritative-fields
+  (let [params [{"name" "Объём" "value" {"value" "2.0" "unit" "л"}}]
+        source {"id" 42 "title" "Автомобиль" "desc" "Пробег: 100 км"
+                "params" params "year" 2020 "mileage" "100 км"
+                "engine" "2.0 л" "gearbox" "автомат"
+                "price" 450000 "currency" "KGS" "price_kgs" 450000
+                "url" "https://lalafo.kg/item/42"}
+        card (search/lalafo-item->card source)]
+    (is (= [2020 "100 км" "2.0 л" "автомат"]
+           ((juxt :year :mileage :engine :gearbox) card)))
+    (is (= ["Пробег: 100 км" params 450000 "KGS" 450000
+            "https://lalafo.kg/item/42"]
+           ((juxt :desc :params :price :currency :price-kgs :url) card)))))
+
 (deftest selection-sees-full-description-without-title-token-loss
   (let [description (str (apply str (repeat 120 "Описание. "))
                          "Компактная дорожка для ходьбы под столом.")]

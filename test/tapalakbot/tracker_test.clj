@@ -94,10 +94,10 @@
         (is (= [7 7] @checked))
         (is (= 2 @increments))
         (is (= 2 (count @sent)))
-        (is (clojure.string/includes? (first @sent) "20 новых"))
+        (is (= 20 (count (re-seq #"href=\"https://lalafo.kg/ad/" (first @sent)))))
         (is (not (clojure.string/includes? (first @sent)
                                            "https://lalafo.kg/ad/21")))
-        (is (clojure.string/includes? (second @sent) "5 новых"))
+        (is (= 5 (count (re-seq #"href=\"https://lalafo.kg/ad/" (second @sent)))))
         (is (not (clojure.string/includes? (second @sent)
                                            "https://lalafo.kg/ad/20")))))))
 

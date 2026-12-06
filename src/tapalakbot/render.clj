@@ -4,7 +4,8 @@
    LLM never touches this."
   (:require [clojure.string :as str]
             [clj-harness.telegram.format :as hfmt]
-            [tapalakbot.render-advice :as advice]
+            [tapalakbot.rich-budget :as budget]
+            [tapalakbot.rich-card :as rich-card]
             [tapalakbot.result-order :as result-order]))
 
 ;; ════════════════════ TIER ASSIGNMENT ════════════════════
@@ -59,7 +60,9 @@
   [price currency]
   (if (some? price)
     (str (format-price price) " "
-         (escape-html (if (str/blank? currency) "валюта не указана" currency)))
+         (cond (str/blank? currency) "валюта не указана"
+               (= "KGS" (str/upper-case currency)) "сом"
+               :else (escape-html currency)))
     "Цена не указана"))
 
 (defn strip-markdown
@@ -130,237 +133,6 @@
                      (str/join "\n\n━━━━━━━━━━━━━━━\n\n"
                                (map render-card group)))))))
 
-(def ^:private visible-result-limit 6)
-(def ^:private inline-image-limit 6)
-
-(defn- truncate-text
-  [value limit]
-  (let [s (str (or value ""))]
-    (if (<= (count s) limit)
-      s
-      (str (subs s 0 (max 0 (dec limit))) "…"))))
-
-(defn- result-title
-  [{:keys [title]}]
-  (escape-html (truncate-text title 72)))
-
-(defn- platform-label
-  [platform]
-  (case platform
-    :lalafo "Lalafo.kg"
-    nil))
-
-(defn- http-url?
-  [value]
-  (and (string? value)
-       (or (str/starts-with? value "https://")
-           (str/starts-with? value "http://"))))
-
-(defn- result-link
-  [{:keys [url platform]}]
-  (when (and (http-url? url) (not (str/blank? url)))
-    (let [label (platform-label platform)]
-      (str "<a href=\"" (escape-html url) "\">"
-           (if label (str "Открыть на " label) "Открыть объявление")
-           " →</a>"))))
-
-(defn- result-price
-  [{:keys [price currency]}]
-  (format-money price currency))
-
-(defn- source-param-entries
-  [params]
-  (cond
-    (map? params) (sort-by (comp str key) params)
-    (sequential? params)
-    (keep (fn [param]
-            (cond
-              (map? param) (let [label (or (:name param) (get param "name"))
-                                value (or (:value param) (get param "value"))]
-                            (when (and label (some? value)) [label value]))
-              (and (sequential? param) (= 2 (count param))) param))
-          params)
-    :else []))
-
-(defn- source-attribute
-  [[key value]]
-  (when (and (some? key) (some? value)
-             (not (str/blank? (str value))))
-    (str (escape-html key) ": " (escape-html value))))
-
-(defn- condition-token
-  [condition]
-  (when (some? condition)
-    (let [token (-> condition str str/trim str/lower-case)]
-      (if (str/starts-with? token ":")
-        (subs token 1)
-        token))))
-
-(defn- decision-condition-label
-  [condition]
-  (let [token (condition-token condition)]
-    (cond
-      (contains? #{"new" "новое" "новый" "новая"} token) "Новое"
-      (contains? #{"used" "б/у" "бу" "использованное" "использованный"} token) "Б/у"
-      (contains? #{"damaged" "поврежденное" "повреждённое" "неисправное"} token) "Поврежденное"
-      (contains? #{"refurbished" "восстановленное"} token) "Восстановленное"
-      (contains? #{"unknown" "неизвестно" "не указано"} token) "Состояние не указано"
-      (and token (not (str/blank? token))) (str condition))))
-
-(defn- condition-indication
-  [{:keys [condition decision]}]
-  (let [label (or (when (= "damaged" (condition-token (:condition decision)))
-                    "⚠️ Повреждение или неисправность")
-                  (decision-condition-label condition)
-                  (decision-condition-label (:condition decision))
-                  "Состояние не указано")]
-    (str "📋 " (escape-html label))))
-
-(defn- result-detail
-  [{:keys [year mileage engine gearbox city params]}]
-  (let [attributes (concat
-                    [(when year (str year " г."))
-                     (when mileage (str (format-price mileage) " км"))
-                     (when engine (str (escape-html engine) " л"))
-                     (when gearbox (escape-html (truncate-text gearbox 24)))
-                     (when city (str "📍 " (escape-html city)))]
-                    (map source-attribute (source-param-entries params)))]
-    (str/join " · " (remove nil? attributes))))
-
-(defn- risk-warning
-  [risk]
-  (case (condition-token risk)
-    "missing" "Материальная деталь запроса отсутствует в описании."
-    "suspicious" "В источнике есть конкретный сигнал риска; проверьте объявление до покупки."
-    "price_conflict" "Текущая цена или валюта в описании противоречит данным объявления."
-    "incompatible" "Источник содержит явное противоречие запросу."
-    nil))
-
-(defn- unknown-condition-warning?
-  [warning]
-  (= "состояние в источнике не указано."
-     (str/lower-case (str/trim (str warning)))))
-
-(defn- decision-warnings
-  [{:keys [decision]}]
-  (let [warnings (concat (:warnings decision)
-                         (when-let [warning (risk-warning (:risk decision))]
-                           [warning]))]
-    (->> warnings
-         (remove #(str/blank? (str %)))
-         (remove unknown-condition-warning?)
-         (map str)
-         distinct)))
-
-(defn- decision-block
-  [card]
-  (let [warnings (map escape-html (decision-warnings card))]
-    (when (seq warnings)
-      (str "<p><b>⚠️ Важно:</b> " (str/join " · " warnings) "</p>"))))
-
-(defn- decision-fit
-  [card]
-  (if (= :direct (get-in card [:decision :fit])) :direct :possible))
-
-(defn- fit-heading
-  [fit]
-  (if (= fit :direct)
-    "<p><b>Ближе к запросу</b></p>"
-    "<p><b>Возможные варианты — проверьте соответствие</b></p>"))
-
-(defn- render-featured-result
-  [index card]
-  (let [detail (result-detail card)
-        condition (condition-indication card)
-        link (result-link card)]
-    (str "<h3>" (or (:result-index card) index) ". "
-         (result-title card) "</h3>"
-         "<p><mark>" (result-price card) "</mark>"
-         (when (or (seq detail) condition)
-           (str "<br/>" (str/join " · " (remove nil? [detail condition]))))
-         "</p>"
-         (decision-block card)
-         (advice/card-notes card)
-         (when link (str "<p>" link "</p>")))))
-
-(defn- render-visible-results
-  [cards]
-  (second
-   (reduce (fn [[previous html] [index card]]
-             (let [fit (decision-fit card)]
-               [fit (str html
-                         (when (seq html) "<hr/>")
-                         (when (not= fit previous) (fit-heading fit))
-                         (render-featured-result (inc index) card))]))
-           [nil ""]
-           (map-indexed vector cards))))
-
-(defn- render-hidden-result
-  [index card]
-  (let [detail (result-detail card)
-        condition (condition-indication card)
-        link (result-link card)]
-    (str "<li><b>" (or (:result-index card) index) ". "
-         (result-title card) "</b>"
-         " — <mark>" (result-price card) "</mark>"
-         (when (or (seq detail) condition)
-           (str "<br/>" (str/join " · " (remove nil? [detail condition]))))
-         (when-let [warnings (decision-block card)]
-           warnings)
-         (advice/card-notes card)
-         (when link (str "<br/>" link))
-         "</li>")))
-
-(defn- render-hidden-results
-  [cards offset]
-  (loop [remaining cards
-         index offset
-         html ""]
-    (if-let [group (seq (take-while #(= (decision-fit (first remaining))
-                                        (decision-fit %))
-                                    remaining))]
-      (let [group-html (str "<p><b>"
-                            (if (= :direct (decision-fit (first group)))
-                              "Ближе к запросу"
-                              "Возможные варианты — проверьте соответствие")
-                            "</b></p><ul>"
-                            (apply str
-                                   (map-indexed
-                                    (fn [group-index card]
-                                      (render-hidden-result (+ index group-index 1) card))
-                                    group))
-                            "</ul>")]
-        (recur (drop (count group) remaining)
-               (+ index (count group))
-               (str html group-html)))
-      html)))
-
-
-(defn- render-image-slideshow
-  [cards include-images?]
-  (when include-images?
-    (let [images (->> cards
-                      (map-indexed (fn [index card]
-                                     {:index (or (:result-index card) (inc index))
-                                      :url (or (:image card) (first (:images card)))}))
-                      (filter #(http-url? (:url %)))
-                      (take inline-image-limit))]
-      (when (seq images)
-        (str "<tg-slideshow>"
-             (apply str
-                    (map #(str "<img src=\"" (escape-html (:url %)) "\"/>") images))
-             "<figcaption>Фото объявлений: "
-             (str/join ", " (map :index images)) "</figcaption>"
-             "</tg-slideshow>")))))
-
-
-(defn- render-source-footer
-  [cards]
-  (let [sources (->> cards (keep (comp platform-label :platform)) distinct vec)]
-    (when (seq sources)
-      (str "<footer>" (if (= 1 (count sources)) "Источник: " "Источники: ")
-           (str/join " · " sources) "</footer>"))))
-
 (defn selection-summary-text
   "Describe only source counts and completed selection decisions."
   [{:keys [selection collection]}]
@@ -381,14 +153,9 @@
                 (conj "часть запросов к площадке не выполнена"))]
     (when (seq parts) (str (str/join " · " parts) "."))))
 
-(defn- visible-order-caption
-  [visible-count pool-count sort-mode]
-  (let [total (if (number? pool-count) pool-count visible-count)
-        mode (or sort-mode :price-asc)
-        label (result-order/mode-label mode)]
-    (str "Показано " visible-count " из " total
-         " · Подходящие — сначала"
-         " · " label)))
+(defn- page-caption [n opts]
+  (str "<p>Показано " n " из " (or (:pool-count opts) n)
+       " · " (result-order/mode-label (:sort-mode opts)) "</p>"))
 
 (defn- selection-details
   [opts]
@@ -399,38 +166,54 @@
               "Проверка завершена; подходящих вариантов не подтверждено."))
          "</p></details>")))
 
+(defn- fit-transition [previous card]
+  (let [fit #(some-> % :decision :fit name)
+        before (fit previous) after (fit card)]
+    (cond
+      (and (= after "possible") (not= after before)) "<p><b>Соответствие нужно уточнить</b></p>"
+      (and (= after "direct") (= before "possible")) "<p><b>Ближе к запросу</b></p>"
+      :else "")))
+
+(defn- compose-page [cards opts render?]
+  (let [header (str (:prefix-html opts)
+                    (if (seq cards) "<h2>Варианты</h2>"
+                        "<h2>Подходящих вариантов не подтверждено</h2>"))
+        footer (str (selection-details opts))
+        room (budget/minus budget/limit (budget/cost (str header footer)))
+        singleton-room (budget/minus room (budget/cost (page-caption 1 opts)))]
+    (loop [pending (seq cards) page [] body (when render? (StringBuilder.)) left room]
+      (let [n (inc (count page))
+            card (first pending)
+            fragment (when (and card (<= n 20))
+                       (let [section (fit-transition (peek page) card)]
+                         (str (when (> n 1) "<hr/>") section
+                              (rich-card/html n card opts (format-money (:price card) (:currency card))
+                                              (budget/minus singleton-room (budget/cost section))))))
+            cost (when fragment (budget/cost fragment))]
+        (if (and fragment (budget/fits? (budget/minus left (budget/cost (page-caption n opts))) cost))
+          (do
+            (when render? (.append ^StringBuilder body ^String fragment))
+            (recur (next pending) (conj page card) body (budget/minus left cost)))
+          (cond
+            (and pending (or render? (empty? page)))
+            (throw (ex-info "Result cards exceed Rich Message budget; select a page with result-page"
+                            {:fitted (count page)}))
+            (not render?) page
+            (or (seq page) (:selection opts) (:collection opts))
+            (str header (when (seq page) (page-caption (count page) opts)) body footer)))))))
+
+(defn result-page
+  "Original card prefix fitting a native document, including its actual header
+   and disclosure. At most 20 cards / images, 32767 bytes, 499 opening tags.
+   :prefix-html is trusted transport markup, included in both size and output."
+  [cards opts]
+  (compose-page cards opts false))
+
 (defn render-results-rich
-  "Render deterministic Telegram Rich HTML recommendation cards.
-   The optional opts map carries :selection/:collection facts,
-   :pool-count/:sort-mode display metadata and :include-images? for a
-   text-only retry. Cards are already ordered by the caller."
+  "Render the entire supplied page. An oversized multi-card call fails rather
+   than reporting a different set of cards as delivered. Use result-page first."
   ([cards] (render-results-rich cards {}))
-  ([cards opts]
-   (let [cards (vec cards)
-         visible (vec (take visible-result-limit cards))
-         hidden (vec (drop visible-result-limit cards))
-         include-images? (not= false (:include-images? opts))]
-     (when (or (seq cards) (:selection opts) (:collection opts))
-       (str (if (seq cards)
-              "<h2>Варианты</h2>"
-              "<h2>Подходящих вариантов не подтверждено</h2>")
-            (when (seq cards)
-              (str "<p><i>"
-                   (escape-html
-                    (visible-order-caption (count cards)
-                                           (:pool-count opts)
-                                           (:sort-mode opts)))
-                   "</i></p>"))
-            (render-image-slideshow cards include-images?)
-            (render-visible-results visible)
-            (when (seq hidden)
-              (let [start (or (:result-index (first hidden)) (inc visible-result-limit))
-                    end (or (:result-index (peek hidden)) (count cards))]
-                (str "<details><summary>На этой странице: " start "–" end "</summary>"
-                     (render-hidden-results hidden visible-result-limit)
-                     "</details>")))
-            (selection-details opts)
-            (render-source-footer cards))))))
+  ([cards opts] (compose-page cards opts true)))
 
 ;; ════════════════════ FULL REPLY RENDERING ════════════════════
 

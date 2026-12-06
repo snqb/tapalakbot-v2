@@ -101,6 +101,7 @@
                         :price 35000
                         :currency "KGS"
                         :url "https://lalafo.kg/iphone-13"
+                        :params {"Память" "128 ГБ"}
                         :image "https://img.example/iphone-13.jpg"
                         :platform :lalafo}]
                :assumptions []}]
@@ -118,11 +119,11 @@
     (is (= -100123 (get-in @sent [1 :chat-id])))
     (is (= 17 (get-in @sent [1 :options :thread-id])))
     (let [html (get-in @sent [1 :options :html])]
-      (is (str/includes? html "<tg-slideshow>"))
-      (is (not (str/includes? html "<table")))
+      (is (str/includes? html "<img"))
+      (is (str/includes? html "<table"))
+      (is (str/includes? html "128 ГБ"))
       (is (str/includes? html "35 000"))
-      (is (str/includes? html
-                         "<a href=\"https://lalafo.kg/iphone-13\">Открыть на Lalafo.kg →</a>")))))
+      (is (str/includes? html "href=\"https://lalafo.kg/iphone-13\"")))))
 
 
 (deftest busy-conversation-coalesces-to-latest-update

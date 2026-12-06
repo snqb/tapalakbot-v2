@@ -16,7 +16,6 @@
 
 (def ^:private due-check-interval-ms (* 60 1000))
 (def ^:private sqlite-time (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
-(def ^:private notification-batch-size 20)
 
 (defn track-due?
   "True when a subscription has never run or its own interval elapsed."
@@ -76,12 +75,15 @@
        (zero? (long (or (get-in result [:collection :failed-queries]) 0)))
        (not (:error result))))
 
+(defn- notification-options [track-title]
+  {:include-images? true
+   :prefix-html (str "<p><b>Новые объявления</b> · "
+                     (render/escape-html track-title) "</p>")})
+
 (defn- format-notification
-  "Render an escaped alert heading plus source-owned native Rich HTML."
+  "Render the heading and source cards within the same Rich Message budget."
   [track-title items]
-  (str "🔔 <b>«" (render/escape-html track-title) "»</b> — "
-       (count items) " новых\n\n"
-       (render/render-results-rich items {:include-images? true})))
+  (render/render-results-rich items (notification-options track-title)))
 
 
 (defn- delivery-target
@@ -132,7 +134,7 @@
             accepted-ids (set (keep #(some-> (item-id %) str) cards))
             evaluated-ids (set (keep #(some-> % str) (:evaluated-ids result)))
             rejected-ids (remove accepted-ids evaluated-ids)
-            batch (vec (take notification-batch-size cards))]
+            batch (render/result-page cards (notification-options title))]
         ;; JEV has made a completed decision about these IDs. They are not
         ;; positive listings and therefore do not depend on Telegram delivery.
         (doseq [item-id rejected-ids]
