@@ -11,6 +11,7 @@
             [tapalakbot.tracking :as tracking]
             [tapalakbot.result-delivery :as delivery]
             [tapalakbot.monitor.client :as monitor]
+            [tapalakbot.render :as render]
             [tapalakbot.result-store :as result-store]))
 
 ;; Production polling and webhooks share the parent parser.
@@ -113,13 +114,11 @@
                      "result" {"message_id" (count @sent)
                                "rich_message" {}}})]
       (send-reply -100123 reply {:thread-id 17}))
-    (is (= 2 (count @sent)) "analysis and cards are separate rich messages")
-    (is (= "Короткий анализ" (get-in @sent [0 :options :markdown])))
-    (is (nil? (get-in @sent [0 :options :html])))
-    (is (= -100123 (get-in @sent [1 :chat-id])))
-    (is (= 17 (get-in @sent [1 :options :thread-id])))
-    (let [html (get-in @sent [1 :options :html])]
-      (is (str/includes? html "<img"))
+    (is (= 1 (count @sent)))
+    (is (= -100123 (get-in @sent [0 :chat-id])))
+    (is (= 17 (get-in @sent [0 :options :thread-id])))
+    (let [html (get-in @sent [0 :options :html])]
+      (is (not (str/includes? html "<img")))
       (is (str/includes? html "<table"))
       (is (str/includes? html "128 ГБ"))
       (is (str/includes? html "35 000"))
@@ -168,15 +167,15 @@
                     (swap! rich-sends conj (apply hash-map args))
                     {"ok" true})]
       (let [cursor (result-store/cache-result-pool!
-                    "tg-42:-100:17" "query" cards result-store/page-size)
+                    "tg-42:-100:17" "query" cards render/page-size)
             callback {:data (str "page:" cursor) :callback-id "page-cb"
                       :user-id 42 :chat-id -100 :msg-id 7 :thread-id 17}]
-        (dotimes [_ 3] (handle-callback callback))
-        (is (= 2 (count @rich-sends)))
-        (let [[first-page last-page] @rich-sends]
-          (is (every? #(str/includes? (:html first-page) (:url %)) (subvec cards 20 40)))
-          (is (every? #(str/includes? (:html last-page) (:url %)) (subvec cards 40 45)))
-          (is (not (str/includes? (:html first-page) (:url (nth cards 40))))))))))
+        (dotimes [_ 9] (handle-callback callback))
+        (is (= 8 (count @rich-sends)))
+        (doseq [[index page] (map-indexed vector @rich-sends)]
+          (let [start (+ render/page-size (* index render/page-size))
+                end (min (count cards) (+ start render/page-size))]
+            (is (every? #(str/includes? (:html page) (:url %)) (subvec cards start end)))))))))
 
 (deftest sort-callback-uses-cache-without-agent-call
   (let [handle-callback @#'bot/handle-callback

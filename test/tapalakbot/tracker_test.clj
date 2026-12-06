@@ -44,8 +44,7 @@
         checked (atom [])
         increments (atom 0)
         sent (atom nil)
-        card (source-card 99 {:decision {:fit :possible
-                                         :warnings ["Проверьте состояние"]}})]
+        card (source-card 99 {:decision {:fit :possible :condition :damaged}})]
     (with-redefs [tracker/search-track (fn [_ _] (ok-search [card]))
                   store/mark-item-seen! (fn [_ item-id] (swap! seen conj item-id))
                   store/mark-track-checked! (fn [id] (swap! checked conj id))
@@ -63,9 +62,9 @@
         (is (= 1 @increments))
         (is (= -100987 (:chat-id @sent)))
         (is (= 42 (get-in @sent [:options :thread-id])))
-        (is (clojure.string/includes? (:message @sent) "Проверьте состояние"))
+        (is (clojure.string/includes? (clojure.string/lower-case (:message @sent)) "поврежден"))
         (is (clojure.string/includes? (:message @sent) "https://lalafo.kg/ad/99"))
-        (is (clojure.string/includes? (:message @sent) "https://img.example/99.jpg"))))))
+        (is (not (clojure.string/includes? (:message @sent) "<img")))))))
 
 
 (deftest accepted-cards-deliver-in-confirmed-batches
@@ -84,22 +83,18 @@
                   (fn [_ & options]
                     (swap! sent conj (:html (apply hash-map options)))
                     {"message_id" 1})]
-      (let [first-result (tracker/check-track base-track)
-            second-result (tracker/check-track base-track)]
-        (is (true? (:notified? first-result)))
-        (is (= 25 (:new-items first-result)))
-        (is (true? (:notified? second-result)))
-        (is (= 5 (:new-items second-result)))
+      (let [results (mapv (fn [_] (tracker/check-track base-track)) (range 5))]
+        (is (every? :notified? results))
+        (is (= [25 20 15 10 5] (mapv :new-items results)))
         (is (= (vec (range 1 26)) @seen))
-        (is (= [7 7] @checked))
-        (is (= 2 @increments))
-        (is (= 2 (count @sent)))
-        (is (= 20 (count (re-seq #"href=\"https://lalafo.kg/ad/" (first @sent)))))
-        (is (not (clojure.string/includes? (first @sent)
-                                           "https://lalafo.kg/ad/21")))
-        (is (= 5 (count (re-seq #"href=\"https://lalafo.kg/ad/" (second @sent)))))
-        (is (not (clojure.string/includes? (second @sent)
-                                           "https://lalafo.kg/ad/20")))))))
+        (is (= [7 7 7 7 7] @checked))
+        (is (= 5 @increments))
+        (is (= 5 (count @sent)))
+        (doseq [[index html] (map-indexed vector @sent)]
+          (let [ids (range (inc (* index 5)) (+ 6 (* index 5)))]
+            (is (= 5 (count (re-seq #"href=\"https://lalafo.kg/ad/" html))))
+            (is (every? #(clojure.string/includes? html (str "href=\"https://lalafo.kg/ad/" % "\"")) ids))
+            (is (not (clojure.string/includes? html "<img")))))))))
 
 (deftest route-isolation-supports-topic-and-legacy-private-target
   (let [calls (atom [])

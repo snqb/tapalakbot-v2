@@ -6,7 +6,6 @@
              [tapalakbot.render :as render]))
 
 (def candidate-pool-limit 200)
-(def page-size 20)
 (def ^:private ad-cache-ttl-ms (* 2 60 60 1000))
 (def ^:private result-pool-ttl-ms (* 30 60 1000))
 

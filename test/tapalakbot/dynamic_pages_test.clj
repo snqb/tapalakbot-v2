@@ -16,7 +16,7 @@
 
 (defn- consume-pages [owner cursor opts]
   (loop [collected [] pages []]
-    (let [{:keys [status cards] :as page} (store/next-result-page! owner cursor 20)]
+    (let [{:keys [status cards] :as page} (store/next-result-page! owner cursor render/page-size)]
       (case status
         :exhausted {:cards collected :pages pages}
         :page (do
@@ -34,18 +34,18 @@
           opts {:pool-count 45 :sort-mode :price-asc}
           first-page (render/result-page cards opts)
           cursor (store/cache-result-pool! "owner" "планшет" cards (count first-page) opts)]
-      (is (< 0 (count first-page) 20) "dense cards use fewer than the maximum twenty")
-      (is (= :stale (:status (store/next-result-page! "foreign" cursor 20))))
+      (is (= 5 (count first-page)))
+      (is (= :stale (:status (store/next-result-page! "foreign" cursor render/page-size))))
       (let [rest-pages (consume-pages "owner" cursor opts)]
         (is (= (mapv :id cards) (mapv :id (into first-page (:cards rest-pages)))))
         (is (= (range (inc (count first-page)) 46)
                (mapcat (fn [{:keys [start cards]}] (range start (+ start (count cards))))
                        (:pages rest-pages)))))
       (let [{next-cursor :cursor-id sorted-page :cards}
-            (store/sort-result-pool! "owner" cursor :price-desc 20)
+            (store/sort-result-pool! "owner" cursor :price-desc render/page-size)
             remainder (consume-pages "owner" next-cursor (assoc opts :sort-mode :price-desc))
             delivered (into sorted-page (:cards remainder))]
-        (is (= :stale (:status (store/next-result-page! "owner" cursor 20))))
+        (is (= :stale (:status (store/next-result-page! "owner" cursor render/page-size))))
         (is (= (vec (range 45 0 -1)) (mapv :id delivered)))
         (is (= (vec (range 1 46)) (mapv :result-index delivered)))
         (is (= 45 (count (distinct (map :url delivered)))))

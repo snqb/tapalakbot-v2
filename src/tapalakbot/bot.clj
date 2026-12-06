@@ -125,7 +125,7 @@
                                              :thread-id thread-id})]
         (if-let [{:keys [cards pool query context cursor-id sort-mode total has-more]}
                  (result-store/sort-result-pool! owner-id cursor-token mode
-                                                 result-store/page-size)]
+                                                 render/page-size)]
           (do
             (tg/answer-callback-query callback-id
                                       :text (str "Сортировка: "
@@ -154,7 +154,7 @@
                                              :user-id user-id
                                              :thread-id thread-id})
             {:keys [status cards query start end total has-more context sort-mode]}
-            (result-store/next-result-page! owner-id cursor-id result-store/page-size)]
+            (result-store/next-result-page! owner-id cursor-id render/page-size)]
         (case status
           :page
           (do

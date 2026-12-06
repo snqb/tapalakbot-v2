@@ -7,7 +7,6 @@
             [tapalakbot.listing-vision :as vision]
             [tapalakbot.purchase-advice :as advice]
             [tapalakbot.purchase-tools :as purchase]
-            [tapalakbot.render-advice :as render-advice]
             [tapalakbot.result-order :as order]
             [tapalakbot.result-store :as store]
             [tapalakbot.search :as search]
@@ -69,7 +68,6 @@
             (is (= "ok" (:status result)))
             (is (= card (select-keys chosen (keys card))))
             (is (= [(:url source)] (mapv :url (:research-sources chosen))))
-            (is (re-find #"href=\"https://example.org/repair\"" (render-advice/card-notes chosen)))
             (is (not (re-find #"17000|https://" (json/generate-string (:view result))))))))
       (finally (swap! store/ad-cache dissoc owner)))))
 

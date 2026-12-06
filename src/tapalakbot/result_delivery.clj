@@ -16,7 +16,7 @@
   (let [active-mode (or (:sort-mode context) result-order/default-mode)
         navigation (cond-> []
                      (and has-more cursor-id)
-                     (conj {"text" "Ещё объявления" "callback_data" (str "page:" cursor-id)}))
+                     (conj {"text" (str "Ещё " render/page-size) "callback_data" (str "page:" cursor-id)}))
         navigation (into navigation
                          (mapcat identity (get-in context [:alert-keyboard "inline_keyboard"])))
         sort-row (when cursor-id
@@ -44,21 +44,19 @@
    (map-indexed
     (fn [index card]
       (str "<b>" (or (:result-index card) (inc index)) ".</b> "
-           (render/render-card card)
-           (when-let [warnings (seq (get-in card [:decision :warnings]))]
-             (str "\n" (render/escape-html (str/join " · " warnings))))))
+           (render/render-card card)))
     cards)))
 
  (defn send-reply!
-   "Send analysis and source-owned cards with controls attached to the card document.
-    Failed media retries as text-only Rich HTML, then all cards as legacy HTML."
+   "Send source-owned cards with controls, falling back to legacy HTML.
+    Send analysis separately only when there are no cards."
    [chat-id {:keys [intro cards selection collection sort-mode pool-count]}
     {:keys [keyboard thread-id]}]
    (let [card-opts {:selection selection
                     :collection collection
                     :sort-mode sort-mode
                     :pool-count pool-count}]
-     (when-not (str/blank? intro)
+     (when (and (empty? cards) (not (str/blank? intro)))
        (or (attempt :markdown
                     #(tg/send-md chat-id intro
                                  :thread-id thread-id))
@@ -66,15 +64,13 @@
                     #(tg/send-message chat-id intro :parse-mode nil
                                       :thread-id thread-id))))
      (when (or (seq cards) selection keyboard)
-       (let [rich-send (fn [images?]
+       (let [rich-send (fn []
                          (tg/send-rich-message
-                          chat-id :html (render/render-results-rich
-                                         cards (assoc card-opts :include-images? images?))
+                          chat-id :html (render/render-results-rich cards card-opts)
                           :preview false
                           :reply-markup keyboard
                           :thread-id thread-id))]
-         (or (attempt :rich-media #(rich-send true))
-             (attempt :rich-text #(rich-send false))
+         (or (attempt :rich-text rich-send)
              (doseq [chunk (tg/split-message
                            (if (seq cards)
                              (legacy-cards cards)

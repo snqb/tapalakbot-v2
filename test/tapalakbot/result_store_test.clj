@@ -1,23 +1,25 @@
 (ns tapalakbot.result-store-test
   (:require [clojure.test :refer [deftest is]]
+            [tapalakbot.render :as render]
             [tapalakbot.result-store :as result-store]))
 
 (deftest cursor-pages-through-ranked-pool-without-duplicates
   (reset! result-store/result-pools {})
-  (let [cards (mapv (fn [id] {:id id :title (str "Card " id)}) (range 45))
-        cursor-id (result-store/cache-result-pool! "tg-42" "camry" cards 20)
-        second-page (result-store/next-result-page! "tg-42" cursor-id 20)
-        third-page (result-store/next-result-page! "tg-42" cursor-id 20)]
-    (is (= :page (:status second-page) (:status third-page)))
-    (is (= (vec (range 20 40)) (mapv :id (:cards second-page))))
-    (is (true? (:has-more second-page)))
-    (is (= (vec (range 40 45)) (mapv :id (:cards third-page))))
-    (is (false? (:has-more third-page)))
-    (is (= {:status :exhausted :total 45}
-           (result-store/next-result-page! "tg-42" cursor-id 20)))
-    (is (= 45 (count (set (concat (range 20)
-                                  (map :id (:cards second-page))
-                                  (map :id (:cards third-page)))))))))
+  (let [cards (mapv (fn [id] {:id id :title (str "Card " id)}) (range 23))
+        cursor-id (result-store/cache-result-pool! "tg-42" "camry" cards render/page-size)
+        pages (loop [pages []]
+                (let [page (result-store/next-result-page! "tg-42" cursor-id 20)]
+                  (if (= :exhausted (:status page))
+                    pages
+                    (recur (conj pages page)))))
+        delivered (into (subvec cards 0 render/page-size) (mapcat :cards pages))]
+    (is (= [5 5 5 3] (mapv #(count (:cards %)) pages)))
+    (is (= (vec (range 23)) (mapv :id delivered)))
+    (is (= (vec (range 6 24)) (mapv :result-index (mapcat :cards pages))))
+    (is (every? :has-more (butlast pages)))
+    (is (false? (:has-more (last pages))))
+    (is (= {:status :exhausted :total 23}
+           (result-store/next-result-page! "tg-42" cursor-id render/page-size)))))
 
  (deftest small-pools-retain-sortable-cursor
    (reset! result-store/result-pools {})

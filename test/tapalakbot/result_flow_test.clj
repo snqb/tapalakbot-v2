@@ -11,6 +11,7 @@
   (let [run conversation/handle-message!
         handle-callback @#'bot/handle-callback
         sent (atom [])
+        intros (atom [])
         agent-calls (atom 0)
         pool [{:id :expensive :title "High" :price 300 :currency "KGS"
                :url "https://lalafo.kg/ad/high" :decision {:fit :direct}}
@@ -26,7 +27,7 @@
                        {:text "Есть варианты. Проверьте состояние."
                         :cards pool :pool pool :query "дорожка" :search-status :ok})
        #'tg/send-message (fn [& _] {"message_id" 1})
-       #'tg/send-md (fn [& _] {"ok" true})
+       #'tg/send-md (fn [& args] (swap! intros conj args) {"ok" true})
        #'tg/call (fn [method body]
                    (when (= "sendRichMessage" method) (swap! sent conj body))
                    {"ok" true "result" {"message_id" 2}})
@@ -42,6 +43,8 @@
                                  (when (str/starts-with? data "sort:price-desc:") data))
                               buttons)]
           (is (every? #(str/includes? html (:url %)) pool))
+          (is (empty? @intros))
+          (is (not (str/includes? html "<img")))
           (is (< (.indexOf html "https://lalafo.kg/ad/low")
                  (.indexOf html "https://lalafo.kg/ad/high")
                  (.indexOf html "https://lalafo.kg/ad/review")))

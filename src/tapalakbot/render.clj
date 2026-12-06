@@ -1,38 +1,11 @@
 (ns tapalakbot.render
-  "Deterministic card renderer for Telegram HTML.
-   Multi-line blocks, bold titles, location chips, separators.
-   LLM never touches this."
+  "Deterministic Telegram comparison pages over the original, ordered listings."
   (:require [clojure.string :as str]
-            [clj-harness.telegram.format :as hfmt]
+            [tapalakbot.render-advice :as advice]
             [tapalakbot.rich-budget :as budget]
-            [tapalakbot.rich-card :as rich-card]
             [tapalakbot.result-order :as result-order]))
 
-;; ════════════════════ TIER ASSIGNMENT ════════════════════
-
-(defn assign-tier
-  "Assign :great/:good/:premium based on price vs market avg ratio.
-   ratio < 0.7 → :great (fire deal)
-   ratio > 1.3 → :premium
-   else → :good"
-  [price market-avg]
-  (when (and price market-avg (pos? market-avg))
-    (let [ratio (/ (double price) (double market-avg))]
-      (cond
-        (< ratio 0.7) :great
-        (> ratio 1.3) :premium
-        :else :good))))
-
-(defn tier-emoji
-  "Map tier keyword to emoji."
-  [tier]
-  (case tier
-    :great   "🔥"
-    :good    "💰"
-    :premium "💎"
-    "•"))
-
-;; ════════════════════ PRICE FORMATTING ════════════════════
+(def page-size 5)
 
 (defn format-price
   "Format source amounts without rounding away fractional units."
@@ -43,8 +16,6 @@
                       (str/replace #"(\d{3})(?=\d)" "$1 ")
                       str/reverse)]
       (str grouped (when fraction (str "." fraction))))))
-
-;; ════════════════════ HTML ESCAPING ════════════════════
 
 (defn escape-html
   "Escape HTML special chars for Telegram."
@@ -65,73 +36,19 @@
                :else (escape-html currency)))
     "Цена не указана"))
 
-(defn strip-markdown
-  "Convert agent Markdown to Telegram-safe HTML through the shared harness
-   formatter. Unsupported tables and ==highlights== are normalized before send."
-  [text]
-  (when text
-    (-> text
-        hfmt/md->html
-        str/trim)))
+(defn- source-link [url label]
+  (when (and (string? url) (re-matches #"https?://[^\s/]+(?:/[^\s]*)?" url))
+    (str "<a href=\"" (escape-html url) "\">" label "</a>")))
 
-
-;; ════════════════════ SINGLE CARD RENDERING ════════════════════
+(defn- title-html [{:keys [title]}]
+  (escape-html (if (str/blank? title) "Объявление" title)))
 
 (defn render-card
-  "Render a single card to Telegram HTML. Multi-line block format:
-   🔥 <b>Title</b>
-   💰 25 000 сом · 📍 Бишкек
-   📋 Отличное состояние
-   <i>Description snippet…</i>
-   <a href=\"url\">Открыть на lalafo →</a>"
-  [{:keys [title price currency url platform condition year mileage city tier desc]}]
-  (let [emoji    (tier-emoji tier)
-        price-s  (when price
-                   (str "<b>" (format-money price currency) "</b>"))
-        ;; Detail chips: location, year, mileage, condition
-        chips    (cond-> []
-                   city     (conj (str "📍 " (escape-html city)))
-                   year     (conj (str year " г."))
-                   mileage  (conj (str (format-price mileage) " км"))
-                   condition (conj (str "📋 " (escape-html condition))))
-        chip-str (when (seq chips) (str/join " · " chips))
-        ;; Desc snippet (first 80 chars)
-        desc-snip (when (and desc (pos? (count desc)))
-                    (let [d (subs desc 0 (min 80 (count desc)))]
-                      (str "<i>" (escape-html d)
-                           (when (> (count desc) 80) "…") "</i>")))]
-    (str emoji " <b>" (escape-html title) "</b>\n"
-         (when price-s (str price-s "\n"))
-         (when chip-str (str chip-str "\n"))
-         (when desc-snip (str desc-snip "\n"))
-         (when (and url (not (str/blank? url)))
-           (str "<a href=\"" (escape-html url) "\">Открыть"
-                (when platform (str " на " (escape-html (name platform))))
-                " →</a>")))))
-
-;; ════════════════════ GROUPED CARD RENDERING ════════════════════
-
-(def tier-order [:great :good :premium])
-
-(def tier-headers
-  {:great   "🔥 Лучшая цена"
-   :good    "💰 Хорошая цена"
-   :premium "💎 Премиум"})
-
-(defn render-cards
-  "Group cards by tier and render with headers and separators.
-   Cards without a tier go into :good by default."
-  [cards]
-  (let [grouped (->> cards
-                     (map #(assoc % :tier (or (:tier %) :good)))
-                     (group-by :tier))]
-    (str/join "\n\n"
-              (for [tier tier-order
-                    :let [group (get grouped tier)]
-                    :when (seq group)]
-                (str "<b>" (tier-headers tier) "</b>\n\n"
-                     (str/join "\n\n━━━━━━━━━━━━━━━\n\n"
-                               (map render-card group)))))))
+  "Compact single listing for the legacy text fallback; the caller supplies its number."
+  [{:keys [price currency url] :as card}]
+  (str (title-html card) " — <b>" (format-money price currency) "</b>"
+       (when-let [note (advice/nuance card)] (str " · " (escape-html note)))
+       (when-let [link (source-link url "Открыть")] (str " · " link))))
 
 (defn selection-summary-text
   "Describe only source counts and completed selection decisions."
@@ -153,120 +70,63 @@
                 (conj "часть запросов к площадке не выполнена"))]
     (when (seq parts) (str (str/join " · " parts) "."))))
 
-(defn- page-caption [n opts]
-  (str "<p>Показано " n " из " (or (:pool-count opts) n)
-       " · " (result-order/mode-label (:sort-mode opts)) "</p>"))
+(defn- selection-details [opts]
+  (when-let [summary (selection-summary-text opts)]
+    (str "<details><summary>Как отбирали</summary><p>" (escape-html summary) "</p></details>")))
 
-(defn- selection-details
-  [opts]
-  (when (or (:selection opts) (:collection opts))
-    (str "<details><summary>Как отбирали</summary><p>"
-         (escape-html
-          (or (selection-summary-text opts)
-              "Проверка завершена; подходящих вариантов не подтверждено."))
-         "</p></details>")))
+(defn- listing-row [offset {:keys [result-index url price currency] :as card}]
+  (let [number (escape-html (or result-index (inc offset)))
+        note (advice/nuance card)]
+    {:number number
+     :row (str "<tr><td><b>" number ".</b> " (title-html card)
+               (when note (str "<br/><i>" (escape-html note) "</i>"))
+               "</td><td align=\"right\" valign=\"top\">" (format-money price currency) "</td></tr>")
+     :link (source-link url (str "№" number))}))
 
-(defn- fit-transition [previous card]
-  (let [fit #(some-> % :decision :fit name)
-        before (fit previous) after (fit card)]
-    (cond
-      (and (= after "possible") (not= after before)) "<p><b>Соответствие нужно уточнить</b></p>"
-      (and (= after "direct") (= before "possible")) "<p><b>Ближе к запросу</b></p>"
-      :else "")))
+(defn- page-body [rows {:keys [pool-count sort-mode]}]
+  (if (seq rows)
+    (let [start (:number (first rows))
+          end (:number (peek rows))
+          links (keep :link rows)]
+      (str "<table striped><caption>" start (when (not= start end) (str "–" end))
+           (when pool-count (str " из " (escape-html pool-count)))
+           (when sort-mode (str " · " (result-order/mode-label sort-mode)))
+           "</caption><tr><th>Товар</th><th align=\"right\">Цена</th></tr>"
+           (apply str (map :row rows)) "</table>"
+           (when (seq links) (str "<p>Открыть: " (str/join " · " links) "</p>"))))
+    "<p>Подходящих вариантов не подтверждено.</p>"))
 
 (defn- compose-page [cards opts render?]
-  (let [header (str (:prefix-html opts)
-                    (if (seq cards) "<h2>Варианты</h2>"
-                        "<h2>Подходящих вариантов не подтверждено</h2>"))
-        footer (str (selection-details opts))
-        room (budget/minus budget/limit (budget/cost (str header footer)))
-        singleton-room (budget/minus room (budget/cost (page-caption 1 opts)))]
-    (loop [pending (seq cards) page [] body (when render? (StringBuilder.)) left room]
-      (let [n (inc (count page))
-            card (first pending)
-            fragment (when (and card (<= n 20))
-                       (let [section (fit-transition (peek page) card)]
-                         (str (when (> n 1) "<hr/>") section
-                              (rich-card/html n card opts (format-money (:price card) (:currency card))
-                                              (budget/minus singleton-room (budget/cost section))))))
-            cost (when fragment (budget/cost fragment))]
-        (if (and fragment (budget/fits? (budget/minus left (budget/cost (page-caption n opts))) cost))
-          (do
-            (when render? (.append ^StringBuilder body ^String fragment))
-            (recur (next pending) (conj page card) body (budget/minus left cost)))
-          (cond
-            (and pending (or render? (empty? page)))
-            (throw (ex-info "Result cards exceed Rich Message budget; select a page with result-page"
-                            {:fitted (count page)}))
-            (not render?) page
-            (or (seq page) (:selection opts) (:collection opts))
-            (str header (when (seq page) (page-caption (count page) opts)) body footer)))))))
+  (when (and render? (> (bounded-count (inc page-size) cards) page-size))
+    (throw (ex-info "Too many listings for one page" {:page-size page-size})))
+  (let [page (if (vector? cards) (subvec cards 0 (min page-size (count cards)))
+                 (into [] (take page-size) cards))
+        rows (vec (map-indexed listing-row page))
+        prefix (:prefix-html opts)
+        footer (selection-details opts)
+        room (budget/minus budget/limit (budget/cost (str prefix footer)))]
+    (loop [n (count page)]
+      (let [body (page-body (subvec rows 0 n) opts)]
+        (cond
+          (budget/fits? room (budget/cost body))
+          (if render? (str prefix body footer) (subvec page 0 n))
+
+          ;; Never shorten a price, a qualified claim or a URL to make it fit.
+          (or render? (<= n 1))
+          (throw (ex-info "Listings exceed Rich Message budget" {:count n}))
+
+          :else (recur (dec n)))))))
 
 (defn result-page
-  "Original card prefix fitting a native document, including its actual header
-   and disclosure. At most 20 cards / images, 32767 bytes, 499 opening tags.
-   :prefix-html is trusted transport markup, included in both size and output."
+  "Longest original prefix fitting a five-row document, with these exact options.
+   Throws if even the first original listing cannot be delivered intact."
   [cards opts]
   (compose-page cards opts false))
 
 (defn render-results-rich
-  "Render the entire supplied page. An oversized multi-card call fails rather
-   than reporting a different set of cards as delivered. Use result-page first."
+  "Render exactly the supplied page or fail. Trusted :prefix-html counts toward the budget."
   ([cards] (render-results-rich cards {}))
   ([cards opts] (compose-page cards opts true)))
-
-;; ════════════════════ FULL REPLY RENDERING ════════════════════
-
-(defn render-reply
-  "Render full Telegram HTML reply.
-   Input: {:mode :intro :cards :cta :assumptions :market-note :comparison :verdict}
-   Modes: :error, :no-results, :clarify, :shortlist, :research, :followup, :compare."
-  [{:keys [mode intro cards cta assumptions market-note comparison verdict]}]
-  (case mode
-    :error      (str "❌ " (or intro "Произошла ошибка. Попробуйте ещё раз."))
-    :no-results (str "🔍 " (or intro "Ничего не найдено по вашему запросу.")
-                     (when (seq assumptions)
-                       (str "\n\nПредположения: " (if (vector? assumptions) (str/join " · " assumptions) assumptions))))
-    :clarify    (str "❗ " (or intro "Уточните, пожалуйста, ваш запрос."))
-    ;; Research mode — intro + market note + cards
-    :research
-    (str (when (and intro (not (str/blank? intro)))
-           (str (strip-markdown intro) "\n\n"))
-         (when (and market-note (not (str/blank? market-note)))
-           (str "<i>" (escape-html market-note) "</i>\n\n"))
-         (when (seq cards)
-           (render-cards cards))
-         (when (seq assumptions)
-           (let [a (if (vector? assumptions) (str/join " · " assumptions) (str assumptions))]
-             (str "\n\n<i>" a "</i>")))
-         (when (and cta (not (str/blank? cta)))
-           (str "\n\n💬 " cta)))
-    ;; Followup mode — conversational answer, no cards
-    :followup
-    (str (when (and intro (not (str/blank? intro)))
-           (strip-markdown intro))
-         (when (and cta (not (str/blank? cta)))
-           (str "\n\n💬 " cta)))
-    ;; Compare mode — intro + comparison points + verdict
-    :compare
-    (str (when (and intro (not (str/blank? intro)))
-           (str (strip-markdown intro) "\n\n"))
-         (when (seq comparison)
-           (str (str/join "\n" (map #(str "• " (escape-html %)) comparison)) "\n\n"))
-         (when (and verdict (not (str/blank? verdict)))
-           (str "<b>Итог:</b> " (escape-html verdict) "\n"))
-         (when (and cta (not (str/blank? cta)))
-           (str "\n💬 " cta)))
-    ;; Default: full card render (shortlist, refine, etc.)
-    (str (when (and intro (not (str/blank? intro)))
-           (str (strip-markdown intro) "\n\n"))
-         (when (seq cards)
-           (render-cards cards))
-         (when (seq assumptions)
-           (let [a (if (vector? assumptions) (str/join " · " assumptions) (str assumptions))]
-             (str "\n\n<i>" a "</i>")))
-         (when (and cta (not (str/blank? cta)))
-           (str "\n\n💬 " cta)))))
 
 (defn render-welcome
   "Render welcome/greeting message."

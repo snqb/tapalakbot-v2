@@ -76,8 +76,7 @@
        (not (:error result))))
 
 (defn- notification-options [track-title]
-  {:include-images? true
-   :prefix-html (str "<p><b>Новые объявления</b> · "
+  {:prefix-html (str "<p><b>Новые объявления</b> · "
                      (render/escape-html track-title) "</p>")})
 
 (defn- format-notification
