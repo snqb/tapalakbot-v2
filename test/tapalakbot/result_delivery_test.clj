@@ -11,26 +11,32 @@
            :image (str "https://img.example/" i ".jpg")})
         (range 1 (inc n))))
 
-(deftest results-offer-only-view-controls-and-owned-alert-setup
-  (let [alert {"text" "🔔" "callback_data" "alert:owned-token"}
-        keyboard (delivery/results-keyboard
-                  "cursor" true
-                  {:cards (cards 1) :alert-keyboard {"inline_keyboard" [[alert]]}})
-        buttons (mapcat identity (get keyboard "inline_keyboard"))]
-    (is (= alert (get-in keyboard ["inline_keyboard" 0 1])))
-    (is (= "Ещё 5" (get-in keyboard ["inline_keyboard" 0 0 "text"])))
-    (is (= "page:cursor" (get-in keyboard ["inline_keyboard" 0 0 "callback_data"])))
-    (is (= #{"page:cursor" "sort:price-asc:cursor" "sort:price-desc:cursor"
-             "sort:relevance:cursor" "alert:owned-token"}
-           (set (map #(get % "callback_data") buttons))))))
+(deftest browsing-shows-one-row-not-all-sort-modes
+  (let [alert {"text" "🔔" "callback_data" "alert:owned"}
+        context {:cards (cards 1) :alert-keyboard {"inline_keyboard" [[alert]]}}
+        rows #(get (delivery/results-keyboard %1 %2 %3) "inline_keyboard")]
+    (is (= [[{"text" "Дальше" "callback_data" "page:cursor"}
+             {"text" "Порядок" "callback_data" "order:cursor"} alert]]
+           (rows "cursor" true context)))
+    (is (= [[{"text" "Назад" "callback_data" "back:last"}
+             {"text" "Порядок" "callback_data" "order:last"} alert]]
+           (rows "last" false (assoc context :has-back true))))
+    (is (= [[alert]] (rows nil false (assoc context :sort-menu? true))))))
 
-(deftest back-is-before-next-and-bell
-  (let [keyboard (delivery/results-keyboard
-                  "new" true {:has-back true
-                              :alert-keyboard {"inline_keyboard" [[{"text" "🔔"
-                                                                       "callback_data" "alert:owned"}]]}})]
-    (is (= ["Назад" "Ещё 5" "🔔"]
-           (mapv #(get % "text") (get-in keyboard ["inline_keyboard" 0]))))))
+(deftest menu-keeps-navigation-and-exposes-only-available-sort-modes
+  (let [context {:sort-menu? true :has-back true :cards (cards 3)}
+        rows #(get (delivery/results-keyboard "view" true %) "inline_keyboard")
+        labels #(mapv (fn [row] (mapv (fn [btn] (get btn "text")) row)) (rows %))]
+    (is (= [["Назад" "Дальше" "Свернуть"] ["✓ Цена ↑" "Цена ↓"] ["По соответствию"]]
+           (labels context)))
+    (let [with-rec (-> context (assoc-in [:cards 2 :recommendation] {:position 1})
+                       (assoc :sort-mode :recommended))]
+      (is (= [["Назад" "Дальше" "Свернуть"] ["Цена ↑" "Цена ↓"]
+              ["По соответствию" "✓ По рекомендации"]]
+             (labels with-rec)))
+      (is (= ["back:view" "page:view" "order-close:view" "sort:price-asc:view"
+              "sort:price-desc:view" "sort:relevance:view" "sort:recommended:view"]
+             (mapv #(get % "callback_data") (mapcat identity (rows with-rec))))))))
 
 (deftest legacy-send-returns-confirmed-message-identity
   (with-redefs [tg/send-rich-message (fn [& _] nil)
@@ -64,7 +70,7 @@
 (deftest legacy-fallback-never-loses-overflow-cards-or-controls
   (let [sent (atom [])
         source (cards 5)
-        keyboard {"inline_keyboard" [[{"text" "Ещё 5" "callback_data" "page:abc"}]]}
+        keyboard {"inline_keyboard" [[{"text" "Дальше" "callback_data" "page:abc"}]]}
         rich-attempts (atom 0)]
     (with-redefs [tg/send-md (fn [& _] {"message_id" 1})
                   tg/send-rich-message (fn [& _]

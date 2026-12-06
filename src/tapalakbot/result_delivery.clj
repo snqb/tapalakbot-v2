@@ -7,29 +7,35 @@
     [tapalakbot.render :as render]
     [tapalakbot.result-order :as result-order]))
 
-(defn- sort-control-label [mode active?]
-  (str (when active? "✓ ") (result-order/mode-label mode)))
+(defn- button [text data]
+  {"text" text "callback_data" data})
+
+(defn- sort-rows [cursor-id {:keys [cards sort-mode]}]
+  (let [active-mode (or sort-mode result-order/default-mode)
+        option (fn [mode]
+                 (button (str (when (= mode active-mode) "✓ ") (result-order/mode-label mode))
+                         (str "sort:" (name mode) ":" cursor-id)))]
+    [[(option :price-asc) (option :price-desc)]
+     (cond-> [(option :relevance)]
+       (some :recommendation cards) (conj (option :recommended)))]))
 
 (defn results-keyboard
   "Attach cached view controls and the owned alert setup to this result document."
   [cursor-id has-more context]
-  (let [active-mode (or (:sort-mode context) result-order/default-mode)
+  (let [menu? (and cursor-id (:sort-menu? context))
         navigation (cond-> []
                      (and cursor-id (:has-back context))
-                     (conj {"text" "Назад" "callback_data" (str "back:" cursor-id)})
-                     (and has-more cursor-id)
-                     (conj {"text" (str "Ещё " render/page-size) "callback_data" (str "page:" cursor-id)}))
-        navigation (into navigation
-                         (mapcat identity (get-in context [:alert-keyboard "inline_keyboard"])))
-        sort-row (when cursor-id
-                   (mapv (fn [mode]
-                           {"text" (sort-control-label mode (= mode active-mode))
-                            "callback_data" (str "sort:" (name mode) ":" cursor-id)})
-                         (cond-> [:price-asc :price-desc :relevance]
-                           (some :recommendation (:cards context)) (conj :recommended))))
+                     (conj (button "Назад" (str "back:" cursor-id)))
+                     (and cursor-id has-more)
+                     (conj (button "Дальше" (str "page:" cursor-id)))
+                     cursor-id
+                     (conj (if menu?
+                             (button "Свернуть" (str "order-close:" cursor-id))
+                             (button "Порядок" (str "order:" cursor-id)))))
+        actions (into navigation (mapcat identity) (get-in context [:alert-keyboard "inline_keyboard"]))
         rows (cond-> []
-               (seq navigation) (conj navigation)
-               (seq sort-row) (conj sort-row))]
+               (seq actions) (conj actions)
+               menu? (into (sort-rows cursor-id context)))]
     (when (seq rows) {"inline_keyboard" rows})))
 
 (defn- confirmed-message? [result]

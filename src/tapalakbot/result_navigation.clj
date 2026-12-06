@@ -10,14 +10,16 @@
 
 (defn handle-callback!
   [{:keys [callback-id data chat-id msg-id] :as message}]
-  (let [[_ kind cursor] (re-matches #"(page|back):([A-Za-z0-9]+)" data)
+  (let [[_ kind cursor] (re-matches #"(page|back|order|order-close):([A-Za-z0-9]+)" data)
         [_ mode sort-cursor] (re-matches #"sort:(price-asc|price-desc|relevance|recommended):([A-Za-z0-9]+)" data)]
     (when (or kind mode)
       (let [owner (state/conversation-id message)
-            action (if mode {:sort (keyword mode)} (if (= kind "back") :back :next))
+            action (if mode {:sort (keyword mode)}
+                       (case kind "back" :back "order" :sort-menu
+                             "order-close" :sort-close :next))
             cursor-id (or cursor sort-cursor)
             reconciled (store/reconcile-result-view! owner cursor-id msg-id)
-            _ (when reconciled
+            _ (when (and reconciled (not (#{:sort-menu :sort-close} (:action reconciled))))
                 (store/cache-ads! owner (:pool reconciled))
                 (core/remember-view! owner (:cards reconciled)))
             page (store/prepare-result-view! owner cursor-id msg-id action)]
@@ -38,11 +40,12 @@
                           :rejected)]
             (if (store/finish-result-view! page
                                            (case outcome :confirmed true :unknown :unknown false))
-              (do (store/cache-ads! owner pool)
-                  (core/remember-view! owner cards)
+              (do (when-not (#{:sort-menu :sort-close} action)
+                    (store/cache-ads! owner pool)
+                    (core/remember-view! owner cards))
                   (tg/answer-callback-query callback-id))
               (do
-                (when (= :unknown outcome)
+                (when (and (= :unknown outcome) (not (#{:sort-menu :sort-close} action)))
                   (store/clear-numbered-ads! owner)
                   (core/remember-view! owner []))
                 (tg/answer-callback-query callback-id :show-alert true

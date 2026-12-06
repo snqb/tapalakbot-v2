@@ -161,7 +161,8 @@
     (let [pools @result-pools
           state (get pools cursor-id)
           now (System/currentTimeMillis)
-          mode (:sort action)]
+          mode (:sort action)
+          menu-action? (#{:sort-menu :sort-close} action)]
       (if (or (nil? state) (nil? message-id)
               (not= owner-id (:user-id state))
               (not= message-id (:message-id state))
@@ -176,16 +177,19 @@
                         (mapv (fn [index card] (assoc card :result-index (inc index)))
                               (range) (result-order/order-cards (:source-pool state) mode))
                         (:cards state))
-              start (cond mode 0 (= action :back) (first (peek (:history state)))
+              start (cond menu-action? (:start state)
+                          mode 0 (= action :back) (first (peek (:history state)))
                           :else (:offset state))
               sort-mode (or mode (:sort-mode state))
-              context (assoc (:context state) :cards ordered :sort-mode sort-mode)
-              end (if (= action :back)
-                    (second (peek (:history state)))
-                    (+ start (count (render/result-page
-                                     (subvec ordered start)
-                                     (assoc context :pool-count (count ordered))))))
-              history (cond mode [] (= action :back) (pop (:history state))
+              context (assoc (:context state) :cards ordered :sort-mode sort-mode
+                             :sort-menu? (= action :sort-menu))
+              end (cond menu-action? (:offset state)
+                        (= action :back) (second (peek (:history state)))
+                        :else (+ start (count (render/result-page
+                                               (subvec ordered start)
+                                               (assoc context :pool-count (count ordered))))))
+              history (cond menu-action? (:history state)
+                            mode [] (= action :back) (pop (:history state))
                             :else (conj (:history state) [(:start state) (:offset state)]))
               next-id (or (get-in state [:uncertain :cursor-id]) (fresh-cursor-id))
               token (random-uuid)

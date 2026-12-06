@@ -47,9 +47,9 @@
         (let [document (first @sent)
               html (or (get-in document ["rich_message" "html"]) "")
               buttons (mapcat identity (get-in document ["reply_markup" "inline_keyboard"]))
-              sort-data (some #(let [data (get % "callback_data" "")]
-                                 (when (str/starts-with? data "sort:price-desc:") data))
-                              buttons)]
+              order-data (some #(let [data (get % "callback_data" "")]
+                                  (when (str/starts-with? data "order:") data))
+                               buttons)]
           (is (every? #(str/includes? html (:url %)) pool))
           (is (empty? @intros))
           (is (not (str/includes? html "<img")))
@@ -58,17 +58,28 @@
                  (.indexOf html "https://lalafo.kg/ad/review")))
           (is (= 17 (get document "message_thread_id")))
           (is (= :cheap (:id (result-store/get-ad "tg-42:-100:17" 1))))
-          (is (string? sort-data))
-          (when sort-data
-            (handle-callback {:data sort-data :callback-id "sort"
+          (is (string? order-data))
+          (when order-data
+            (handle-callback {:data order-data :callback-id "open"
                               :chat-id -100 :msg-id 2 :user-id 42 :thread-id 17})
-            (let [sorted-html (:html (first @edited))]
-              (is (= 2 (:message-id (first @edited))))
-              (is (= :rich (:representation (first @edited))))
-              (is (< (.indexOf sorted-html "https://lalafo.kg/ad/high")
-                     (.indexOf sorted-html "https://lalafo.kg/ad/low")
-                     (.indexOf sorted-html "https://lalafo.kg/ad/review")))
-              (is (= :expensive (:id (result-store/get-ad "tg-42:-100:17" 1))))))
+            (is (= html (:html (first @edited))))
+            (let [sort-data (some #(let [data (get % "callback_data" "")]
+                                     (when (str/starts-with? data "sort:price-desc:") data))
+                                  (mapcat identity
+                                          (get-in (first @edited) [:keyboard "inline_keyboard"])))]
+              (is (string? sort-data))
+              (when sort-data
+                (handle-callback {:data sort-data :callback-id "sort"
+                                  :chat-id -100 :msg-id 2 :user-id 42 :thread-id 17})
+                (let [sorted (second @edited) sorted-html (:html sorted)]
+                  (is (= 2 (:message-id sorted)))
+                  (is (= :rich (:representation sorted)))
+                  (is (< (.indexOf sorted-html "https://lalafo.kg/ad/high")
+                         (.indexOf sorted-html "https://lalafo.kg/ad/low")
+                         (.indexOf sorted-html "https://lalafo.kg/ad/review")))
+                  (is (not-any? #(str/starts-with? (get % "callback_data" "") "sort:")
+                                (mapcat identity (get-in sorted [:keyboard "inline_keyboard"]))))
+                  (is (= :expensive (:id (result-store/get-ad "tg-42:-100:17" 1))))))))
           (is (= 1 @agent-calls)))))))
 
 (deftest stale-pages-alert-without-disclosing-cards
@@ -118,12 +129,51 @@
         (is (= 2 (count @edits)))
         (let [buttons (mapcat identity (get-in (last @edits) [2 "inline_keyboard"]))
               back (some #(when (= "Назад" (get % "text")) (get % "callback_data")) buttons)
-              next (some #(when (= "Ещё 5" (get % "text")) (get % "callback_data")) buttons)]
+              next (some #(when (= "Дальше" (get % "text")) (get % "callback_data")) buttons)]
           (handle (assoc base :data back))
           (is (= [1 2 3 4 5] (last @views)))
           (handle (assoc base :data next))
           (is (= 3 (count @edits)))
           (is (every? #(= 7 (first %)) @edits)))))))
+
+(deftest sorting-from-a-later-page-resets-the-displayed-range-and-closes-menu
+  (let [handle @#'bot/handle-callback
+        edits (atom [])
+        views (atom [])
+        cards (mapv (fn [n] {:id n :title (str "Item " n) :price n :currency "KGS"
+                             :url (str "https://lalafo.kg/ad/" n)}) (range 1 9))
+        callback-for (fn [keyboard prefix]
+                       (some #(let [data (get % "callback_data" "")]
+                                (when (str/starts-with? data prefix) data))
+                             (mapcat identity (get keyboard "inline_keyboard"))))]
+    (with-redefs [result-store/result-pools (atom {})
+                  result-store/ad-cache (atom {})
+                  tg/answer-callback-query (fn [& _])
+                  t/remember-view! (fn [_ page] (swap! views conj (mapv :id page)))
+                  edit/edit-message! (fn [_ message-id _ html keyboard]
+                                       (swap! edits conj {:id message-id :html html :keyboard keyboard})
+                                       :confirmed)]
+      (let [owner "tg-42:-100:17"
+            cursor (result-store/cache-result-pool! owner "q" cards 5
+                                                     {:cards cards :sort-mode :price-asc})
+            base {:callback-id "cb" :chat-id -100 :user-id 42 :thread-id 17 :msg-id 7}]
+        (result-store/bind-result-message! owner cursor 7 :rich)
+        (handle (assoc base :data (str "page:" cursor)))
+        (is (= [6 7 8] (last @views)))
+        (let [page-html (:html (last @edits))
+              open (callback-for (:keyboard (last @edits)) "order:")]
+          (handle (assoc base :data open))
+          (is (= page-html (:html (last @edits))))
+          (is (= [[6 7 8]] @views))
+          (let [sort-data (callback-for (:keyboard (last @edits)) "sort:price-desc:")]
+            (handle (assoc base :data sort-data))
+            (is (= [8 7 6 5 4] (last @views)))
+            (is (= 8 (:id (result-store/get-ad owner 1))))
+            (is (nil? (callback-for (:keyboard (last @edits)) "sort:")))
+            (is (nil? (callback-for (:keyboard (last @edits)) "back:")))
+            (handle (assoc base :data sort-data))
+            (is (= 3 (count @edits)))
+            (is (every? #(= 7 (:id %)) @edits))))))))
 
 (deftest empty-success-offers-alert-setup-without-a-result-cursor
   (let [sent (atom [])]

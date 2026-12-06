@@ -61,10 +61,12 @@
         created (- (System/currentTimeMillis) 10000)
         cursor (open-view cards 5 {:cache-created-at created})
         next-page (confirm-view cursor :next)
-        sorted (confirm-view (:cursor-id next-page) {:sort :price-desc})]
+        menu (confirm-view (:cursor-id next-page) :sort-menu)
+        sorted (confirm-view (:cursor-id menu) {:sort :price-desc})]
     (is (= [12 11 10 9 8] (mapv :id (:cards sorted))))
     (is (= [1 2 3 4 5] (mapv :result-index (:cards sorted))))
     (is (false? (:has-back sorted)))
+    (is (false? (get-in sorted [:context :sort-menu?])))
     (is (= created (get-in @result-store/result-pools [(:cursor-id sorted) :created-at])))
     (is (nil? (result-store/prepare-result-view! "owner" (:cursor-id next-page) 101 :back)))
     (let [page (confirm-view (:cursor-id sorted) :next)]
@@ -179,3 +181,39 @@
     (is (true? (result-store/finish-result-view! prepared true)))
     (is (= [6 7 8 9 10] (mapv :id (:cards prepared))))
     (is (nil? (result-store/prepare-result-view! "owner" cursor 101 :next)))))
+
+(deftest sorting-menu-keeps-exact-view-history-and-original-expiry
+  (doseq [[hops expected] [[0 [1 2 3 4 5]] [1 [6 7 8 9 10]] [2 [11 12]]]]
+    (let [cards (mapv #(hash-map :id % :price % :currency "KGS") (range 1 13))
+          created (- (System/currentTimeMillis) 10000)
+          first-cursor (open-view cards 5 {:cache-created-at created})
+          cursor (reduce (fn [cursor _] (:cursor-id (confirm-view cursor :next)))
+                         first-cursor (range hops))
+          state (get @result-store/result-pools cursor)
+          invariant-keys [:cards :source-pool :start :offset :history :created-at :sort-mode]
+          opened (confirm-view cursor :sort-menu)
+          closed (confirm-view (:cursor-id opened) :sort-close)]
+      (doseq [[view open?] [[opened true] [closed false]]]
+        (is (= expected (mapv :id (:cards view))))
+        (is (= expected (mapv :result-index (:cards view))))
+        (is (= open? (get-in view [:context :sort-menu?])))
+        (is (= (select-keys state invariant-keys)
+               (select-keys (:next-state view) invariant-keys))))
+      (is (nil? (result-store/prepare-result-view! "owner" cursor 101 :sort-menu)))
+      (is (nil? (result-store/prepare-result-view! "foreign" (:cursor-id closed) 101 :sort-menu)))
+      (is (nil? (result-store/prepare-result-view! "owner" (:cursor-id closed) 102 :sort-menu)))
+      (when (pos? hops)
+        (is (= (if (= hops 1) [1 2 3 4 5] [6 7 8 9 10])
+               (mapv :id (:cards (confirm-view (:cursor-id closed) :back)))))))))
+
+(deftest failed-menu-close-does-not-change-the-page-or-consume-navigation
+  (let [cursor (open-view (mapv #(hash-map :id %) (range 1 12)) 5)
+        menu (confirm-view cursor :sort-menu)
+        close (result-store/prepare-result-view! "owner" (:cursor-id menu) 101 :sort-close)]
+    (is (= [1 2 3 4 5] (mapv :id (:cards close))))
+    (result-store/finish-result-view! close false)
+    (let [next-page (confirm-view (:cursor-id menu) :next)]
+      (is (= [6 7 8 9 10] (mapv :id (:cards next-page))))
+      (is (false? (get-in next-page [:context :sort-menu?])))
+      (is (= [1 2 3 4 5]
+             (mapv :id (:cards (confirm-view (:cursor-id next-page) :back))))))))

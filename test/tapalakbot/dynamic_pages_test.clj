@@ -65,10 +65,17 @@
             delivered-pages (into [first-page] (map :cards (:pages remaining)))]
         (is (= [2 3 4] (mapv count delivered-pages)))
         (is (= (mapv :id cards) (mapv :id (mapcat identity delivered-pages))))
-        (loop [cursor (:cursor remaining) previous (reverse (butlast delivered-pages))]
+        (loop [cursor (:cursor remaining) current (peek delivered-pages)
+               previous (reverse (butlast delivered-pages))]
           (when-let [expected (first previous)]
-            (let [back (store/prepare-result-view! "owner" cursor 101 :back)]
+            (let [menu (store/prepare-result-view! "owner" cursor 101 :sort-menu)
+                  _ (is (= (mapv :url current) (mapv :url (:cards menu))))
+                  _ (is (store/finish-result-view! menu true))
+                  closed (store/prepare-result-view! "owner" (:cursor-id menu) 101 :sort-close)
+                  _ (is (= (:cards menu) (:cards closed)))
+                  _ (is (store/finish-result-view! closed true))
+                  back (store/prepare-result-view! "owner" (:cursor-id closed) 101 :back)]
               (is (= (mapv :id expected) (mapv :id (:cards back))))
               (is (= (mapv :url expected) (mapv :url (:cards back))))
               (is (store/finish-result-view! back true))
-              (recur (:cursor-id back) (next previous)))))))))
+              (recur (:cursor-id back) expected (next previous)))))))))
