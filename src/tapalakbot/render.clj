@@ -40,13 +40,13 @@
   (when (and (string? url) (re-matches #"https?://[^\s/]+(?:/[^\s]*)?" url))
     (str "<a href=\"" (escape-html url) "\">" label "</a>")))
 
-(defn- title-html [{:keys [title]}]
-  (escape-html (if (str/blank? title) "Объявление" title)))
+(defn- display-title [title]
+  (if (str/blank? title) "Объявление" title))
 
 (defn render-card
   "Compact single listing for the legacy text fallback; the caller supplies its number."
   [{:keys [price currency url] :as card}]
-  (str (title-html card) " — <b>" (format-money price currency) "</b>"
+  (str (escape-html (display-title (:title card))) " — <b>" (format-money price currency) "</b>"
        (when-let [note (advice/nuance card)] (str " · " (escape-html note)))
        (when-let [link (source-link url "Открыть")] (str " · " link))))
 
@@ -74,25 +74,60 @@
   (when-let [summary (selection-summary-text opts)]
     (str "<details><summary>Как отбирали</summary><p>" (escape-html summary) "</p></details>")))
 
-(defn- listing-row [offset {:keys [result-index url price currency] :as card}]
-  (let [number (escape-html (or result-index (inc offset)))
-        note (advice/nuance card)]
-    {:number number
-     :row (str "<tr><td><b>" number ".</b> " (title-html card)
-               (when note (str "<br/><i>" (escape-html note) "</i>"))
-               "</td><td align=\"right\" valign=\"top\">" (format-money price currency) "</td></tr>")
+(defn- quantity-field? [s]
+  ;; A whole catalogue value, e.g. «128 ГБ» or «память 64 ГБ».
+  (re-matches #"(?:\p{L}+ )?\d+(?:[.,]\d+)? ?[\p{L}%\"]+" s))
+
+(defn- compact-field? [s]
+  (or (quantity-field? s)
+      (re-matches #"\p{Lu}[\p{L}\d/-]*(?: \d[\p{L}\d-]*)?" s)))
+
+(defn- shared-subject [titles]
+  ;; Commas alone are not proof of an attribute list. Only lift whole compact
+  ;; fields at a quantity boundary, never a clause such as «но не включается».
+  ;; Duplicate listings can have the same suffix, but there must be a real
+  ;; comparison. No case folding, punctuation cleanup or suffix reassembly.
+  (when (and (next titles) (not (apply = titles)))
+    (let [fields (mapv #(str/split % #", " -1) titles)
+          common (->> (apply map vector fields)
+                      (take-while #(apply = %))
+                      (mapv first))
+          n (count common)]
+      (when (and (pos? n) (every? #(< n (count %)) fields)
+                 (every? compact-field? common))
+        (let [variants (map #(nth % n) fields)]
+          (when (and (every? compact-field? variants)
+                     (or (quantity-field? (peek common))
+                         (every? quantity-field? variants))
+                     ;; A single prose verb followed by differing durations
+                     ;; is not a model. A lone subject needs an identifier.
+                     (or (> n 1) (re-find #"\p{L}.*\d" (first common))))
+            (str/join ", " common)))))))
+
+(defn- listing-row [offset {:keys [result-index url title price currency] :as card}]
+  (let [number (escape-html (or result-index (inc offset)))]
+    {:number number :title (display-title title)
+     :note (when-let [note (advice/nuance card)] (str " · <i>" (escape-html note) "</i>"))
+     :money (format-money price currency)
      :link (source-link url (str "№" number))}))
+
+(defn- row-html [cut {:keys [number title note money]}]
+  (str "<tr><td><b>" number ".</b> " (escape-html (if cut (subs title cut) title))
+       note "</td><td align=\"right\" valign=\"top\">" money "</td></tr>"))
 
 (defn- page-body [rows {:keys [pool-count sort-mode]}]
   (if (seq rows)
-    (let [start (:number (first rows))
+    (let [subject (shared-subject (map :title rows))
+          cut (when subject (+ 2 (count subject)))
+          start (:number (first rows))
           end (:number (peek rows))
           links (keep :link rows)]
-      (str "<table striped><caption>" start (when (not= start end) (str "–" end))
+      (str "<table striped>" (when subject (str "<caption>" (escape-html subject) "</caption>"))
+           "<tr><th align=\"left\">" start (when (not= start end) (str "–" end))
            (when pool-count (str " из " (escape-html pool-count)))
            (when sort-mode (str " · " (result-order/mode-label sort-mode)))
-           "</caption><tr><th>Товар</th><th align=\"right\">Цена</th></tr>"
-           (apply str (map :row rows)) "</table>"
+           "</th><th align=\"right\">Цена</th></tr>"
+           (apply str (map #(row-html cut %) rows)) "</table>"
            (when (seq links) (str "<p>Открыть: " (str/join " · " links) "</p>"))))
     "<p>Подходящих вариантов не подтверждено.</p>"))
 

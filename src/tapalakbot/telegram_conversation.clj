@@ -116,9 +116,13 @@
                    :cta nil :assumptions []}]
         (when-let [mid (get @status-msg "message_id")]
           (try (tg/delete-message chat-id mid) (catch Exception _)))
-        (when (seq pool) (result-store/cache-ads! session-id pool))
-        (delivery/send-reply! chat-id reply {:keyboard keyboard :thread-id thread-id})
-        (when (seq cards) (core/remember-view! session-id cards))
+        (let [{:keys [message representation]}
+              (delivery/send-reply! chat-id reply {:keyboard keyboard :thread-id thread-id})]
+          (when (and cursor (get message "message_id"))
+            (result-store/bind-result-message! session-id cursor (get message "message_id")
+                                               representation)
+            (result-store/cache-ads! session-id pool)
+            (core/remember-view! session-id cards)))
         ;; A clarification or subscription operation must not rename a purchase topic.
         (when (and (:query result) (= :ok (:search-status result)))
           (rename-topic! chat-id thread-id (:query result)))

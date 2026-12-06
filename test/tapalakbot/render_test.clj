@@ -27,7 +27,7 @@
     (is (= 1 (count (re-seq #"<table\b" html))))
     (is (every? #(str/includes? table %) ["6–7 из 42" "6." "7." "Планшет &lt;A&gt; &amp; B"
                                            "120.50 USD" "8 000 сом" "128 ГБ"
-                                           "повреждение" "Соответствие не подтверждено"]))
+                                           "повреждение" "Неясно, подойдёт ли"]))
     (is (not (re-find #"<a\b|<img\b|img\.example|Фотоэтикетка|Длинный разбор|10340" table)))
     (is (= [["https://lalafo.kg/ad/1?a=1&amp;b=2" "6"] ["https://lalafo.kg/ad/2" "7"]]
            (mapv rest (re-seq #"<a href=\"([^\"]+)\">№(\d+)</a>" actions))))
@@ -48,7 +48,7 @@
               :recommendation {:reason "Работает."}}
         html (r/render-results-rich [card])]
     (doseq [rendered [html (r/render-card card)]]
-      (is (every? #(str/includes? rendered %) ["повреждение" "Проверить до оплаты" "не подтверждено"]))
+      (is (every? #(str/includes? rendered %) ["повреждение" "Проверить до оплаты" "Неясно, подойдёт ли"]))
       (is (not (re-find #"Работает\.|Новое" rendered))))
     (is (str/includes? (r/render-results-rich [(dissoc card :decision :recommendation)])
                        qualified)))
@@ -81,3 +81,60 @@
     (is (= (subvec cards 0 5) page))
     (is (every? true? (map identical? page cards)))
     (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich cards)))))
+
+(deftest exact-subject-and-intact-differences
+  (let [prefix "IPhone 13, Б/у, 128 ГБ"
+        variants ["Белый, Чехол, 100 %" "Синий, 87 %" "Midnight, Чехол, 70 %"
+                  "Синий, 87 %" "Midnight, В рассрочку, 88 %"]
+        cards (mapv #(hash-map :title (str prefix ", " %)
+                               :condition "used") variants)
+        html (r/render-results-rich cards)]
+    (is (= 1 (count (re-seq #"IPhone 13" html))))
+    (is (= 1 (count (re-seq #"Б/у" html))))
+    (is (str/includes? html (str "<caption>" prefix "</caption>")))
+    (doseq [[i suffix] (map-indexed vector variants)]
+      (is (str/includes? html (str "<b>" (inc i) ".</b> " suffix)))))
+  (let [html (r/render-results-rich [{:title "Планшет, Apple, память 64 ГБ, Wi-Fi"
+                                      :brand "Apple" :params {"Память" "64 ГБ"}}
+                                     {:title "Планшет, Apple, память 32 ГБ, Wi-Fi"
+                                      :condition "не включается после зарядки"
+                                      :decision {:condition :damaged :risk :price_conflict}}])]
+    (is (str/includes? html "<caption>Планшет, Apple</caption>"))
+    (is (not (str/includes? html "Память: 64 ГБ")))
+    (is (not (str/includes? html "Марка: Apple")))
+    (is (str/includes? html "не включается после зарядки · Есть повреждение или неисправность · Цена или валюта расходится с описанием"))))
+
+(deftest unstructured-and-incomplete-titles-stay-together
+  (doseq [titles [["Работает, но только от сети" "Работает, если заменить плату"]
+                  ["Телефон включается, 10 минут" "Телефон включается, 20 минут"]
+                  ["IPhone 13, Б/у, 128 ГБ, но экран разбит" "IPhone 13, Б/у, 128 ГБ, без дефектов"]
+                  ["Планшет, Apple" "Планшет, Apple, память 64 ГБ"]
+                  ["Планшет, Apple, память 64 ГБ" "Планшет, Apple, память 64 ГБ"]
+                  ["IPhone 13, Б/у, 128 ГБ, Белый" "IPhone 13,  Б/у, 128 ГБ, Синий"]]]
+    (let [html (r/render-results-rich (mapv #(hash-map :title %) titles))]
+      (doseq [[i title] (map-indexed vector titles)]
+        (is (str/includes? html (str "<b>" (inc i) ".</b> " title)))))))
+
+(deftest qualified-facts-are-not-interchangeable
+  (let [html (r/render-results-rich [{:title "Почти новое" :condition "new"}
+                                     {:title "Телефон, 128 ГБ" :params {"Карта в комплекте" "128 ГБ"}}
+                                     {:title "Без фото" :condition "unknown" :decision {:condition "damaged"}}])]
+    (is (not (str/includes? html ">Новое<")))
+    (is (str/includes? html "Карта в комплекте: 128 ГБ"))
+    (is (str/includes? html "Есть повреждение или неисправность · Состояние не указано"))))
+
+(deftest planner-recomputes-context-for-the-delivered-prefix
+  (let [cards (mapv #(hash-map :title %) ["Планшет, Apple, память 32 ГБ"
+                                         "Планшет, Apple, память 64 ГБ"
+                                         "Планшет, Apple, память 128 ГБ"
+                                         "Планшет, Apple, память 256 ГБ"
+                                         "Чехол отдельно"])
+        four (subvec cards 0 4)
+        ;; Precisely enough space for four titles *with* their common subject.
+        room (- 32767 (alength (.getBytes (r/render-results-rich four) "UTF-8")))
+        opts {:prefix-html (apply str (repeat room \x))}
+        page (r/result-page cards opts)]
+    (is (= four page))
+    (is (every? true? (map identical? four page)))
+    (is (str/includes? (r/render-results-rich page opts) "<caption>Планшет, Apple</caption>"))
+    (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich cards opts)))))

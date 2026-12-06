@@ -22,21 +22,33 @@
     (let [s (str/trim (name value))]
       (when-not (str/blank? s) (get conditions (str/lower-case s) s)))))
 
-(defn- short-fact [card]
+(defn- short-fact [card title-fields]
   ;; A single value of a multi-valued characteristic could be misleading.
   ;; Use only an entire short field, not a clipped seller or advisor sentence.
-  (let [rows (facts/characteristics (dissoc card :condition :desc :description))
+  (let [;; Brand/model are identity fields, not descriptions of accessories
+        ;; or faults. An entire matching title slot already identifies them.
+        source (reduce (fn [c k]
+                         (if (some-> (get c k) str str/lower-case title-fields)
+                           (dissoc c k) c))
+                       (dissoc card :condition :desc :description)
+                       [:brand :model "brand" "model"])
+        rows (facts/characteristics source)
         counts (frequencies (map first rows))]
     (some (fn [[label value]]
             (when (and (= 1 (counts label))
-                       (<= (+ (count label) 2 (count value)) 55))
+                       (<= (+ (count label) 2 (count value)) 55)
+                       ;; Match the label as well: «128 ГБ» alone does not say
+                       ;; whether it describes the device or a bundled card.
+                       (not-any? title-fields
+                                 (map #(str/lower-case (str label % value)) [" " ": " " - "])))
               (str label ": " value)))
           rows)))
 
-(defn- seller-note [{:keys [desc title] :as card}]
+(defn- seller-note [{:keys [desc title] :as card} title-fields]
   (when (and (string? desc) (<= (count desc) 55))
     (let [s (str/trim desc)]
-      (when (and (not= s title) (= [s] (facts/description-points card)))
+      (when (and (not= s title) (not (title-fields (str/lower-case s)))
+                 (= [s] (facts/description-points card)))
         (str "Продавец: " s)))))
 
 (defn nuance
@@ -48,12 +60,11 @@
         state (or raw (conditions typed))
         damage (conditions "damaged")
         unknown (conditions "unknown")
-        ;; Free-form source conditions can themselves qualify a warning (e.g.
-        ;; «не включается»). Preserve them whole, even next to a selector label.
-        safety (cond
-                 (or (= typed "damaged") (= raw damage)) damage
-                 (= state unknown) unknown
-                 (and raw (not (some #{raw} (vals conditions)))) raw)
+        ;; A source condition can qualify the selector's warning. Keep both:
+        ;; «не включается после зарядки» is not interchangeable with «дефект».
+        free-condition (when (and raw (not (some #{raw} (vals conditions)))) raw)
+        damaged? (or (= typed "damaged") (= raw damage))
+        unknown? (or (= typed "unknown") (= raw unknown))
         risk (some-> (:risk decision) name)
         caution (case risk
                   "suspicious" "Проверить до оплаты"
@@ -63,11 +74,16 @@
         uncertain? (or (= "possible" (some-> (:fit decision) name))
                        (= risk "missing")
                        (#{"weak" "missing"} (some-> (:evidence decision) name)))
-        warnings (keep identity [safety caution (when uncertain? "Соответствие не подтверждено")])]
+        warnings (keep identity [free-condition (when damaged? damage) (when unknown? unknown)
+                                 caution (when uncertain? "Неясно, подойдёт ли")])]
     (if (seq warnings)
       (str/join " · " warnings)
-      (or (short-fact card)
-          (seller-note card)
-          (when (and state (not (str/includes? (str/lower-case (str title))
+      (let [title-fields (into #{} (map #(-> % str/trim str/lower-case))
+                               (str/split (str title) #","))]
+        (or (short-fact card title-fields)
+            (seller-note card title-fields)
+            ;; Never restate «Новое» as an unqualified positive after a seller's
+            ;; «почти новое» or «не новое». This rule does not suppress warnings.
+            (when (and state (not (str/includes? (str/lower-case (str title))
                                                 (str/lower-case state))))
-            state)))))
+              state))))))

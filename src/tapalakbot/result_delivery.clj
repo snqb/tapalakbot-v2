@@ -15,6 +15,8 @@
   [cursor-id has-more context]
   (let [active-mode (or (:sort-mode context) result-order/default-mode)
         navigation (cond-> []
+                     (and cursor-id (:has-back context))
+                     (conj {"text" "Назад" "callback_data" (str "back:" cursor-id)})
                      (and has-more cursor-id)
                      (conj {"text" (str "Ещё " render/page-size) "callback_data" (str "page:" cursor-id)}))
         navigation (into navigation
@@ -30,12 +32,20 @@
                (seq sort-row) (conj sort-row))]
     (when (seq rows) {"inline_keyboard" rows})))
 
+(defn- confirmed-message? [result]
+  (let [message (get result "result" result)]
+    (and (map? result) (not= false (get result "ok"))
+         (map? message) (some? (get message "message_id")))))
+
 (defn- attempt [kind f]
   (try
     (let [result (f)]
-      (when (and result (not= false (get result "ok"))) result))
+      (when (if (sequential? result)
+              (and (seq result) (every? confirmed-message? result))
+              (confirmed-message? result))
+        result))
     (catch Exception e
-      (log/warn :result-delivery-failed :kind kind :error (.getMessage e))
+      (log/warn :result-delivery-failed :kind kind :class (.getName (class e)))
       nil)))
 
 (defn- legacy-cards [cards]
@@ -70,13 +80,20 @@
                           :preview false
                           :reply-markup keyboard
                           :thread-id thread-id))]
-         (or (attempt :rich-text rich-send)
-             (doseq [chunk (tg/split-message
-                           (if (seq cards)
-                             (legacy-cards cards)
+         (if-let [result (attempt :rich-text rich-send)]
+           {:message (get result "result" result) :representation :rich}
+           (let [chunks (tg/split-message
+                         (if (seq cards) (legacy-cards cards)
                              "Подходящих вариантов не подтверждено."))]
-               (when-not (attempt :legacy
-                                 #(tg/send-message chat-id chunk :parse-mode "HTML"
-                                                   :preview false :reply_markup keyboard
-                                                   :thread-id thread-id))
-                 (throw (ex-info "Telegram result delivery unavailable" {})))))))))
+             (when-not (= 1 (count chunks))
+               (throw (ex-info "Telegram legacy result exceeds one message" {})))
+             (if-let [result (attempt :legacy
+                                      #(tg/send-message chat-id (first chunks)
+                                                        :parse-mode "HTML" :preview false
+                                                        :reply_markup keyboard :thread-id thread-id))]
+               {:message (get result "result" result) :representation :legacy}
+               (throw (ex-info "Telegram result delivery unavailable" {})))))))))
+
+(defn legacy-page [cards]
+  (let [chunks (tg/split-message (legacy-cards cards))]
+    (when (= 1 (count chunks)) (first chunks))))

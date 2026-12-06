@@ -24,6 +24,25 @@
              "sort:relevance:cursor" "alert:owned-token"}
            (set (map #(get % "callback_data") buttons))))))
 
+(deftest back-is-before-next-and-bell
+  (let [keyboard (delivery/results-keyboard
+                  "new" true {:has-back true
+                              :alert-keyboard {"inline_keyboard" [[{"text" "🔔"
+                                                                       "callback_data" "alert:owned"}]]}})]
+    (is (= ["Назад" "Ещё 5" "🔔"]
+           (mapv #(get % "text") (get-in keyboard ["inline_keyboard" 0]))))))
+
+(deftest legacy-send-returns-confirmed-message-identity
+  (with-redefs [tg/send-rich-message (fn [& _] nil)
+                tg/send-message (fn [& _] {"ok" true "result" {"message_id" 37}})]
+    (is (= {:message {"message_id" 37} :representation :legacy}
+           (delivery/send-reply! 42 {:cards (cards 1)} {})))))
+
+(deftest failed-rich-and-legacy-sends-are-not-reported-as-success
+  (with-redefs [tg/send-rich-message (fn [& _] {"ok" false})
+                tg/send-message (fn [& _] nil)]
+    (is (thrown? Exception (delivery/send-reply! 42 {:cards (cards 1)} {})))))
+
 
 (deftest cards-send-one-text-only-rich-message-without-intro
   (let [sent (atom [])
@@ -64,14 +83,15 @@
     (is (every? #(= 17 (get-in % [:options :thread-id])) @sent))))
 
 (deftest empty-results-keep-intro-and-controls
-  (let [intros (atom [])
-        sent (atom [])
+  (let [sent (atom [])
         keyboard {"inline_keyboard" [[{"text" "🔔" "callback_data" "alert:token"}]]}]
-    (with-redefs [tg/send-md (fn [_ text & _] (swap! intros conj text) {"message_id" 1})
-                  tg/send-rich-message (fn [_ & options]
-                                         (swap! sent conj (apply hash-map options))
-                                         {"message_id" 2})]
-      (delivery/send-reply! 42 {:intro "Уточните запрос" :cards []}
-                            {:keyboard keyboard :thread-id 17}))
-    (is (= ["Уточните запрос"] @intros))
-    (is (= keyboard (:reply-markup (first @sent))))))
+    (with-redefs-fn
+      {#'tg/call (fn [method body & _]
+                   (swap! sent conj {:method method :body body})
+                   {"ok" true "result" {"message_id" (count @sent)}})}
+      #(delivery/send-reply! 42 {:intro "Уточните запрос" :cards []}
+                             {:keyboard keyboard :thread-id 17}))
+    (is (= ["sendRichMessage" "sendRichMessage"] (mapv :method @sent)))
+    (is (= "Уточните запрос" (get-in @sent [0 :body "rich_message" "markdown"])))
+    (is (= keyboard (get-in @sent [1 :body "reply_markup"])))
+    (is (every? #(= 17 (get-in % [:body "message_thread_id"])) @sent))))

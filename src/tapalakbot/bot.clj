@@ -10,9 +10,8 @@
             [tapalakbot.telegram-conversation :as conversation]
             [tapalakbot.tracking-ui :as tracking-ui]
             [tapalakbot.locations :as locations]
-             [tapalakbot.result-order :as result-order]
-             [tapalakbot.result-store :as result-store]
-             [tapalakbot.result-delivery :as delivery]
+            [tapalakbot.result-store :as result-store]
+            [tapalakbot.result-navigation :as navigation]
             [clj-harness.telegram :as tg]
             [clj-harness.core :as hc]
             [clojure.string :as str]
@@ -95,10 +94,6 @@
   (let [st (state/get-user-state uid)]
     (reset! (:city-id st) city-id)))
 
-(defn- answer-stale-result! [callback-id]
-  (tg/answer-callback-query
-   callback-id :show-alert true
-   :text "Эта выдача устарела. Откройте последний список вариантов или повторите поиск."))
 
 (defn- handle-callback
   "Handle inline keyboard callback queries."
@@ -115,67 +110,7 @@
 
       (tracking-ui/handle-callback! message) nil
 
-     ;; === SORT CACHED RESULTS ===
-      (re-matches #"sort:(price-asc|price-desc|relevance|recommended):([A-Za-z0-9]+)" data)
-      (let [[_ mode-token cursor-token]
-            (re-matches #"sort:(price-asc|price-desc|relevance|recommended):([A-Za-z0-9]+)" data)
-            mode (keyword mode-token)
-            owner-id (state/conversation-id {:chat-id chat-id
-                                             :user-id user-id
-                                             :thread-id thread-id})]
-        (if-let [{:keys [cards pool query context cursor-id sort-mode total has-more]}
-                 (result-store/sort-result-pool! owner-id cursor-token mode
-                                                 render/page-size)]
-          (do
-            (tg/answer-callback-query callback-id
-                                      :text (str "Сортировка: "
-                                                 (result-order/mode-label sort-mode)))
-            (result-store/cache-ads! owner-id pool)
-            (let [context (assoc (or context {}) :query query :cards pool
-                                 :sort-mode sort-mode)]
-              (delivery/send-reply!
-               chat-id
-               {:intro ""
-                :cards cards
-                :selection (:selection context)
-                :collection (:collection context)
-                :sort-mode sort-mode
-                :pool-count total}
-               {:keyboard (delivery/results-keyboard
-                           cursor-id has-more context)
-                :thread-id thread-id}))
-            (t/remember-view! owner-id cards))
-          (answer-stale-result! callback-id)))
-
-    ;; === NEXT CACHED RESULT PAGE ===
-      (re-matches #"page:([A-Za-z0-9]+)" data)
-      (let [[_ cursor-id] (re-matches #"page:([A-Za-z0-9]+)" data)
-            owner-id (state/conversation-id {:chat-id chat-id
-                                             :user-id user-id
-                                             :thread-id thread-id})
-            {:keys [status cards query start end total has-more context sort-mode]}
-            (result-store/next-result-page! owner-id cursor-id render/page-size)]
-        (case status
-          :page
-          (do
-            (tg/answer-callback-query callback-id
-                                      :text (str "Показываю " start "–" end " из " total))
-            (delivery/send-reply!
-             chat-id
-             {:intro ""
-              :cards cards :selection (:selection context) :collection (:collection context)
-              :sort-mode sort-mode :pool-count total}
-             {:keyboard (delivery/results-keyboard
-                         cursor-id has-more (or context {:query query :cards cards}))
-              :thread-id thread-id})
-            (t/remember-view! owner-id cards)
-            (log/info :result-page-sent :user owner-id :start start :end end
-                      :total total :has-more has-more))
-          :exhausted
-          (tg/answer-callback-query
-           callback-id :text (str "Все " total " вариантов уже показаны. "
-                                  "Смените сортировку или уточните запрос."))
-          :stale (answer-stale-result! callback-id)))
+      (navigation/handle-callback! message) nil
 
     ;; === MORE RESULTS ===
       (re-matches #"more:(.+)" data)

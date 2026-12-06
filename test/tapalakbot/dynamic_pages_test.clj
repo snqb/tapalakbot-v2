@@ -15,18 +15,17 @@
    :decision {:fit :direct :warnings []}})
 
 (defn- consume-pages [owner cursor opts]
-  (loop [collected [] pages []]
-    (let [{:keys [status cards] :as page} (store/next-result-page! owner cursor render/page-size)]
-      (case status
-        :exhausted {:cards collected :pages pages}
-        :page (do
-                (is (seq cards) "a successful page advances the cursor")
-                (is (< (count collected) 80) "pagination terminates")
-                (is (< (alength (.getBytes (render/render-results-rich cards opts) "UTF-8")) 32768))
-                (if (and (seq cards) (< (count collected) 80))
-                  (recur (into collected cards) (conj pages page))
-                  {:cards collected :pages pages}))
-        (throw (ex-info "Unexpected owned page state" {:status status}))))))
+  (loop [cursor cursor collected [] pages []]
+    (if-let [{:keys [cards] :as page} (store/prepare-result-view! owner cursor 101 :next)]
+      (do
+        (is (seq cards) "a successful page advances the cursor")
+        (is (< (count collected) 80) "pagination terminates")
+        (is (< (alength (.getBytes (render/render-results-rich cards opts) "UTF-8")) 32768))
+        (is (store/finish-result-view! page true))
+        (if (and (seq cards) (< (count collected) 80))
+          (recur (:cursor-id page) (into collected cards) (conj pages page))
+          {:cursor cursor :cards collected :pages pages}))
+      {:cursor cursor :cards collected :pages pages})))
 
 (deftest dense-results-survive-first-next-and-sort-without-loss
   (with-redefs [store/result-pools (atom {})]
@@ -34,19 +33,42 @@
           opts {:pool-count 45 :sort-mode :price-asc}
           first-page (render/result-page cards opts)
           cursor (store/cache-result-pool! "owner" "планшет" cards (count first-page) opts)]
+      (store/bind-result-message! "owner" cursor 101 :rich)
       (is (= 5 (count first-page)))
-      (is (= :stale (:status (store/next-result-page! "foreign" cursor render/page-size))))
+      (is (nil? (store/prepare-result-view! "foreign" cursor 101 :next)))
       (let [rest-pages (consume-pages "owner" cursor opts)]
         (is (= (mapv :id cards) (mapv :id (into first-page (:cards rest-pages)))))
         (is (= (range (inc (count first-page)) 46)
                (mapcat (fn [{:keys [start cards]}] (range start (+ start (count cards))))
-                       (:pages rest-pages)))))
-      (let [{next-cursor :cursor-id sorted-page :cards}
-            (store/sort-result-pool! "owner" cursor :price-desc render/page-size)
-            remainder (consume-pages "owner" next-cursor (assoc opts :sort-mode :price-desc))
-            delivered (into sorted-page (:cards remainder))]
-        (is (= :stale (:status (store/next-result-page! "owner" cursor render/page-size))))
-        (is (= (vec (range 45 0 -1)) (mapv :id delivered)))
-        (is (= (vec (range 1 46)) (mapv :result-index delivered)))
-        (is (= 45 (count (distinct (map :url delivered)))))
-        (is (every? #(str/includes? (:desc %) "царапины") delivered))))))
+                       (:pages rest-pages))))
+        (let [sorted (store/prepare-result-view! "owner" (:cursor rest-pages) 101 {:sort :price-desc})
+              _ (is (store/finish-result-view! sorted true))
+              remainder (consume-pages "owner" (:cursor-id sorted) (assoc opts :sort-mode :price-desc))
+              delivered (into (:cards sorted) (:cards remainder))]
+          (is (nil? (store/prepare-result-view! "owner" cursor 101 :next)))
+          (is (= (vec (range 45 0 -1)) (mapv :id delivered)))
+          (is (= (vec (range 1 46)) (mapv :result-index delivered)))
+          (is (= 45 (count (distinct (map :url delivered)))))
+          (is (every? #(str/includes? (:desc %) "царапины") delivered)))))))
+
+(deftest back-restores-actual-delivered-ranges-not-a-fixed-five-item-offset
+  (with-redefs [store/result-pools (atom {})]
+    (let [cards (mapv (fn [id url-size]
+                        (assoc (dense-card id) :url
+                               (str "https://lalafo.kg/ad/" id "/" (apply str (repeat url-size "a")))))
+                      (range 1 10) [12000 10000 14000 5000 5000 16000 4000 4000 4000])
+          opts {:pool-count (count cards) :sort-mode :price-asc}
+          first-page (render/result-page cards opts)
+          cursor (store/cache-result-pool! "owner" "планшет" cards (count first-page) opts)]
+      (store/bind-result-message! "owner" cursor 101 :rich)
+      (let [remaining (consume-pages "owner" cursor opts)
+            delivered-pages (into [first-page] (map :cards (:pages remaining)))]
+        (is (= [2 3 4] (mapv count delivered-pages)))
+        (is (= (mapv :id cards) (mapv :id (mapcat identity delivered-pages))))
+        (loop [cursor (:cursor remaining) previous (reverse (butlast delivered-pages))]
+          (when-let [expected (first previous)]
+            (let [back (store/prepare-result-view! "owner" cursor 101 :back)]
+              (is (= (mapv :id expected) (mapv :id (:cards back))))
+              (is (= (mapv :url expected) (mapv :url (:cards back))))
+              (is (store/finish-result-view! back true))
+              (recur (:cursor-id back) (next previous)))))))))

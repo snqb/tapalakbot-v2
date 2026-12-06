@@ -31,6 +31,15 @@
        (log/info :ad-cache-update :owner owner-id :count (count indexed))
        {:start 1 :count (count indexed)})))
 
+(defn clear-numbered-ads!
+  "Invalidate displayed numbers without removing search evidence or its expiry."
+  [owner-id]
+  (swap! ad-cache
+         (fn [cache]
+           (if (contains? cache owner-id)
+             (update cache owner-id dissoc :cards :created-at)
+             cache))))
+
 (defn get-ad
   "Return a cached card by user ID and numeric index, evicting stale drill-down state."
   [user-id index]
@@ -103,6 +112,8 @@
                      :cards indexed
                      :offset page-end
                      :context context
+                     :start 0
+                     :history []
                      :sort-mode (:sort-mode context)
                      :created-at (or (:cache-created-at context) now)}]
           (swap! result-pools
@@ -111,90 +122,103 @@
                           cursor-id state)))
           cursor-id)))))
 
- (defn sort-result-pool!
-   "Atomically replace an active view with a sorted view and return its first page.
-    The old cursor is removed, making old page/sort callbacks stale."
-   [user-id cursor-id mode requested-page-size]
-   (when (contains? result-order/supported-modes mode)
-      (loop []
-       (let [pools @result-pools
-             state (get pools cursor-id)
-             now (System/currentTimeMillis)
-             expired? (and state (> (- now (:created-at state)) result-pool-ttl-ms))]
-        (cond
-          (nil? state) nil
-          (or expired? (not= user-id (:user-id state)))
-          (do
-            (when expired? (swap! result-pools dissoc cursor-id))
-            nil)
-          :else
-          (let [ordered (mapv (fn [index card]
-                                (assoc card :result-index (inc index)))
-                              (range)
-                              (result-order/order-cards (:source-pool state) mode))
-                page (render/result-page (take requested-page-size ordered)
-                                         (assoc (:context state)
-                                                :pool-count (count ordered) :sort-mode mode))
-                end (count page)
-                next-id (fresh-cursor-id)
-                next-state (assoc state
-                                  :cards ordered
-                                  :offset end
-                                  :sort-mode mode
-                                  :context (assoc (:context state)
-                                                  :cards ordered :sort-mode mode))
-                next-pools (assoc (dissoc pools cursor-id) next-id next-state)]
-            (if (compare-and-set! result-pools pools next-pools)
-              {:cursor-id next-id
-               :pool ordered
-               :cards (subvec ordered 0 end)
-               :query (:query state)
-               :context (:context next-state)
-               :sort-mode mode
-               :start (when (pos? end) 1)
-               :end end
-               :total (count ordered)
-               :has-more (< end (count ordered))}
-              (recur))))))))
+(defn bind-result-message!
+  "Bind controls to the exact confirmed Telegram message and representation."
+  [owner-id cursor-id message-id representation]
+  (when (and message-id (#{:rich :legacy} representation))
+    (swap! result-pools
+           (fn [pools]
+             (if (= owner-id (get-in pools [cursor-id :user-id]))
+               (update pools cursor-id assoc :message-id message-id :representation representation)
+               pools)))))
 
- (defn next-result-page!
-   "Advance an owned cursor: :page, :exhausted with total, or :stale without data."
-   [user-id cursor-id requested-page-size]
-   (loop []
-     (let [pools @result-pools
-           state (get pools cursor-id)
-           now (System/currentTimeMillis)
-           expired? (and state
-                         (> (- now (:created-at state)) result-pool-ttl-ms))
-           complete? (and state
-                          (>= (:offset state) (count (:cards state))))]
-       (cond
-         (nil? state) {:status :stale}
-         expired?
-         (do
-           (swap! result-pools dissoc cursor-id)
-           {:status :stale})
-         (not= user-id (:user-id state)) {:status :stale}
-         complete? {:status :exhausted :total (count (:cards state))}
-         :else
-         (let [start (:offset state)
-               remaining (subvec (:cards state) start)
-               cards (render/result-page
-                      (take requested-page-size remaining)
-                      (assoc (:context state) :pool-count (count (:cards state))
-                             :sort-mode (:sort-mode state)))
-               end (+ start (count cards))
-               page {:status :page
-                     :cards (subvec (:cards state) start end)
-                     :query (:query state)
-                     :context (:context state)
-                     :sort-mode (:sort-mode state)
-                     :start (inc start)
-                     :end end
-                     :total (count (:cards state))
-                     :has-more (< end (count (:cards state)))}
-               updated (assoc state :offset end)]
-           (if (compare-and-set! result-pools pools (assoc pools cursor-id updated))
-             page
-             (recur)))))))
+(defn reconcile-result-view!
+  "A callback from an uncertain proposed cursor proves that view was displayed."
+  [owner-id cursor-id message-id]
+  (loop []
+    (let [pools @result-pools
+          now (System/currentTimeMillis)
+          entry (some (fn [[id state]]
+                        (when (and (= owner-id (:user-id state))
+                                   (= message-id (:message-id state))
+                                   (some? message-id)
+                                   (not (:reservation state))
+                                   (<= (- now (:created-at state)) result-pool-ttl-ms)
+                                   (= cursor-id (get-in state [:uncertain :cursor-id])))
+                          [id (:uncertain state)]))
+                      pools)]
+      (when entry
+        (let [[old-id page] entry
+              updated (assoc (dissoc pools old-id) cursor-id (:next-state page))]
+          (if (compare-and-set! result-pools pools updated)
+            page
+            (recur)))))))
+
+(defn prepare-result-view!
+  "Reserve a single owned callback without changing the delivered view."
+  [owner-id cursor-id message-id action]
+  (loop []
+    (let [pools @result-pools
+          state (get pools cursor-id)
+          now (System/currentTimeMillis)
+          mode (:sort action)]
+      (if (or (nil? state) (nil? message-id)
+              (not= owner-id (:user-id state))
+              (not= message-id (:message-id state))
+              (:reservation state)
+              (> (- now (:created-at state)) result-pool-ttl-ms)
+              (and (:uncertain state) (not= action (get-in state [:uncertain :action])))
+              (and mode (not (contains? result-order/supported-modes mode)))
+              (and (= action :back) (empty? (:history state)))
+              (and (= action :next) (>= (:offset state) (count (:cards state)))))
+        nil
+        (let [ordered (if mode
+                        (mapv (fn [index card] (assoc card :result-index (inc index)))
+                              (range) (result-order/order-cards (:source-pool state) mode))
+                        (:cards state))
+              start (cond mode 0 (= action :back) (first (peek (:history state)))
+                          :else (:offset state))
+              sort-mode (or mode (:sort-mode state))
+              context (assoc (:context state) :cards ordered :sort-mode sort-mode)
+              end (if (= action :back)
+                    (second (peek (:history state)))
+                    (+ start (count (render/result-page
+                                     (subvec ordered start)
+                                     (assoc context :pool-count (count ordered))))))
+              history (cond mode [] (= action :back) (pop (:history state))
+                            :else (conj (:history state) [(:start state) (:offset state)]))
+              next-id (or (get-in state [:uncertain :cursor-id]) (fresh-cursor-id))
+              token (random-uuid)
+              next-state (-> state
+                             (dissoc :uncertain)
+                             (assoc :cards ordered :start start :offset end
+                                    :history history :sort-mode sort-mode :context context))
+              page {:cursor-id next-id :token token :previous-cursor cursor-id :action action
+                    :next-state next-state :pool ordered :cards (subvec ordered start end)
+                    :context context :sort-mode sort-mode :total (count ordered)
+                    :start (inc start) :end end :has-more (< end (count ordered))
+                    :has-back (boolean (seq history)) :representation (:representation state)}
+              reserved (assoc-in pools [cursor-id :reservation] token)]
+          (if (compare-and-set! result-pools pools reserved) page (recur)))))))
+
+(defn finish-result-view!
+  "Commit a confirmed edit; retain one proposed view when the outcome is unknown."
+  [{:keys [previous-cursor cursor-id token next-state] :as page} outcome]
+  (loop []
+    (let [pools @result-pools]
+      (if (not= token (get-in pools [previous-cursor :reservation]))
+        false
+        (let [updated (cond
+                        (= true outcome)
+                        (assoc (dissoc pools previous-cursor) cursor-id next-state)
+
+                        (= :unknown outcome)
+                        (update pools previous-cursor
+                                #(-> % (dissoc :reservation) (assoc :uncertain page)))
+
+                        :else
+                        (update pools previous-cursor dissoc :reservation))]
+          (if (compare-and-set! result-pools pools updated)
+            (= true outcome)
+            (recur)))))))
 

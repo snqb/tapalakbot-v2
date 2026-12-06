@@ -152,68 +152,6 @@
 
 
 
-(deftest page-callback-delivers-each-cached-result-once
-  (let [handle-callback @#'bot/handle-callback
-        rich-sends (atom [])
-        cards (mapv (fn [i]
-                      {:id i :title (str "Item " i) :price (* i 1000) :currency "KGS"
-                       :url (str "https://lalafo.kg/ad/" i)})
-                    (range 1 46))]
-    (with-redefs [result-store/result-pools (atom {})
-                  tg/answer-callback-query (fn [& _] {"ok" true})
-                  tg/send-md (fn [& _] {"ok" true})
-                  tg/send-rich-message
-                  (fn [_ & args]
-                    (swap! rich-sends conj (apply hash-map args))
-                    {"ok" true})]
-      (let [cursor (result-store/cache-result-pool!
-                    "tg-42:-100:17" "query" cards render/page-size)
-            callback {:data (str "page:" cursor) :callback-id "page-cb"
-                      :user-id 42 :chat-id -100 :msg-id 7 :thread-id 17}]
-        (dotimes [_ 9] (handle-callback callback))
-        (is (= 8 (count @rich-sends)))
-        (doseq [[index page] (map-indexed vector @rich-sends)]
-          (let [start (+ render/page-size (* index render/page-size))
-                end (min (count cards) (+ start render/page-size))]
-            (is (every? #(str/includes? (:html page) (:url %)) (subvec cards start end)))))))))
-
-(deftest sort-callback-uses-cache-without-agent-call
-  (let [handle-callback @#'bot/handle-callback
-        sent (atom [])
-        cards [{:id :low :price 100 :currency "KGS"}
-               {:id :high :price 300 :currency "KGS"}
-               {:id :mid :price 200 :currency "KGS"}]]
-    (with-redefs [result-store/result-pools (atom {})
-                  t/ask-stream (fn [& _] (throw (ex-info "Sorting must not call the agent" {})))
-                  tg/answer-callback-query (fn [& _] {"ok" true})
-                  delivery/send-reply! (fn [_ reply _] (swap! sent conj reply))]
-      (let [cursor (result-store/cache-result-pool!
-                    "tg-42:-100:17" "query" cards 3 {:cards cards :sort-mode :price-asc})]
-        (handle-callback {:data (str "sort:price-desc:" cursor) :callback-id "sort-cb"
-                          :user-id 42 :chat-id -100 :thread-id 17})
-        (is (= [:high :mid :low] (mapv :id (:cards (first @sent)))))
-        (is (= :price-desc (:sort-mode (first @sent))))))))
-
-(deftest recommended-sort-callback-routes-through-bot
-  (let [handle-callback @#'bot/handle-callback
-        sent (atom [])
-        cards [{:id :late :price 10 :currency "KGS"
-                :recommendation {:position 2}}
-               {:id :top :price 999 :currency "KGS"
-                :recommendation {:position 1}}]]
-    (with-redefs [result-store/result-pools (atom {})
-                  result-store/ad-cache (atom {})
-                  tg/answer-callback-query (fn [& _] {"ok" true})
-                  delivery/send-reply! (fn [_ reply _] (swap! sent conj reply))
-                  t/remember-view! (fn [& _])]
-      (let [cursor (result-store/cache-result-pool!
-                    "tg-42:-100:17" "query" cards 2
-                    {:cards cards :sort-mode :price-asc})]
-        (handle-callback {:data (str "sort:recommended:" cursor)
-                          :callback-id "recommended-cb"
-                          :user-id 42 :chat-id -100 :thread-id 17})
-        (is (= [:top :late] (mapv :id (:cards (first @sent)))))
-        (is (= :recommended (:sort-mode (first @sent))))))))
 
 
 (deftest concurrent-forum-topics-rename-their-own-thread
