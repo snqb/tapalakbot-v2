@@ -53,6 +53,8 @@
           (is (every? #(str/includes? html (:url %)) pool))
           (is (empty? @intros))
           (is (not (str/includes? html "<img")))
+          (is (re-find #"<th\b[^>]*>сом</th>" html))
+          (is (= 1 (count (re-seq #"сом" html))))
           (is (< (.indexOf html "https://lalafo.kg/ad/low")
                  (.indexOf html "https://lalafo.kg/ad/high")
                  (.indexOf html "https://lalafo.kg/ad/review")))
@@ -74,6 +76,8 @@
                 (let [sorted (second @edited) sorted-html (:html sorted)]
                   (is (= 2 (:message-id sorted)))
                   (is (= :rich (:representation sorted)))
+                  (is (re-find #"<th\b[^>]*>сом</th>" sorted-html))
+                  (is (= 1 (count (re-seq #"сом" sorted-html))))
                   (is (< (.indexOf sorted-html "https://lalafo.kg/ad/high")
                          (.indexOf sorted-html "https://lalafo.kg/ad/low")
                          (.indexOf sorted-html "https://lalafo.kg/ad/review")))

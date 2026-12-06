@@ -26,15 +26,17 @@
       (str/replace ">" "&gt;")
       (str/replace "\"" "&quot;")))
 
+(defn- currency-html [currency]
+  (when-not (str/blank? currency)
+    (if (= "KGS" (str/upper-case currency)) "сом" (escape-html currency))))
+
+(defn- amount-with-unit [amount unit]
+  (if amount (str amount " " (or unit "валюта не указана")) "Цена не указана"))
+
 (defn format-money
   "Render a source amount and currency; unknown currency never becomes KGS."
   [price currency]
-  (if (some? price)
-    (str (format-price price) " "
-         (cond (str/blank? currency) "валюта не указана"
-               (= "KGS" (str/upper-case currency)) "сом"
-               :else (escape-html currency)))
-    "Цена не указана"))
+  (amount-with-unit (format-price price) (when (some? price) (currency-html currency))))
 
 (defn- source-link [url label]
   (when (and (string? url) (re-matches #"https?://[^\s/]+(?:/[^\s]*)?" url))
@@ -108,17 +110,22 @@
   (let [number (escape-html (or result-index (inc offset)))]
     {:number number :title (display-title title)
      :note (when-let [note (advice/nuance card)] (str " · <i>" (escape-html note) "</i>"))
-     :money (format-money price currency)
+     :amount (format-price price)
+     :unit (when (some? price) (currency-html currency))
      :link (source-link url (str "№" number))}))
 
-(defn- row-html [cut {:keys [number title note money]}]
+(defn- row-html [cut shared-unit {:keys [number title note amount unit]}]
   (str "<tr><td><b>" number ".</b> " (escape-html (if cut (subs title cut) title))
-       note "</td><td align=\"right\" valign=\"top\">" money "</td></tr>"))
+       note "</td><td align=\"right\" valign=\"top\">"
+       (if shared-unit (str/replace amount \space \u202f) (amount-with-unit amount unit))
+       "</td></tr>"))
 
 (defn- page-body [rows {:keys [pool-count sort-mode]}]
   (if (seq rows)
     (let [subject (shared-subject (map :title rows))
           cut (when subject (+ 2 (count subject)))
+          unit (:unit (first rows))
+          shared-unit (when (and unit (every? #(= unit (:unit %)) (next rows))) unit)
           start (:number (first rows))
           end (:number (peek rows))
           links (keep :link rows)]
@@ -126,8 +133,8 @@
            "<tr><th align=\"left\">" start (when (not= start end) (str "–" end))
            (when pool-count (str " из " (escape-html pool-count)))
            (when sort-mode (str " · " (result-order/mode-label sort-mode)))
-           "</th><th align=\"right\">Цена</th></tr>"
-           (apply str (map #(row-html cut %) rows)) "</table>"
+           "</th><th align=\"right\">" (or shared-unit "Цена") "</th></tr>"
+           (apply str (map #(row-html cut shared-unit %) rows)) "</table>"
            (when (seq links) (str "<p>Открыть: " (str/join " · " links) "</p>"))))
     "<p>Подходящих вариантов не подтверждено.</p>"))
 

@@ -121,7 +121,7 @@
       (is (not (str/includes? html "<img")))
       (is (str/includes? html "<table"))
       (is (str/includes? html "128 ГБ"))
-      (is (str/includes? html "35 000"))
+      (is (str/includes? (str/replace html "\u202f" " ") "35 000"))
       (is (str/includes? html "href=\"https://lalafo.kg/iphone-13\"")))))
 
 

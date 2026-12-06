@@ -12,6 +12,30 @@
   (is (= "1 000.50" (r/format-price 1000.50M)))
   (is (nil? (r/format-price nil))))
 
+(defn- price-column [html]
+  (mapv second (re-seq #"<t[hd] align=\"right\"[^>]*>([^<]*)</t[hd]>" html)))
+
+(deftest currency-header-carries-the-unit-of-every-amount
+  (doseq [[unit-a unit-b label] [["KGS" "kgs" "сом"] ["USD" "USD" "USD"]
+                                 ["<A&B>" "<A&B>" "&lt;A&amp;B&gt;"]]]
+    (let [card {:title "Модель" :price 1234.50M :currency unit-b :price-kgs 999999}
+          html (r/render-results-rich [{:price 0 :currency unit-a} card])]
+      (is (= [label "0" "1\u202f234.50"] (price-column html)))
+      (is (= (str "1 234.50 " label) (r/format-money (:price card) (:currency card))))
+      (is (str/includes? (r/render-card card) (str "<b>1 234.50 " label "</b>"))))))
+
+(deftest mixed-or-incomplete-prices-keep-their-own-units
+  (doseq [[other expected] [[{:price 1 :currency "USD"} "1 USD"]
+                            [{:price 1 :currency "  "} "1 валюта не указана"]
+                            [{:price 1} "1 валюта не указана"]
+                            [{:price-kgs 123 :currency "KGS"} "Цена не указана"]
+                            [{:price 1 :currency "A&B"} "1 A&amp;B"]]]
+    (let [known {:price 7.50M :currency "KGS"}]
+      (is (= ["Цена" "7.50 сом" expected]
+             (price-column (r/render-results-rich [known other]))))
+      (is (= ["Цена" expected "7.50 сом"]
+             (price-column (r/render-results-rich [other known])))))))
+
 (deftest one-passive-table-with-numbered-links-and-no-photos
   (let [cards [{:result-index 6 :title "Планшет <A> & B" :price 120.50M :currency "USD"
                 :price-kgs 10340 :url "https://lalafo.kg/ad/1?a=1&b=2"
@@ -124,17 +148,19 @@
     (is (str/includes? html "Есть повреждение или неисправность · Состояние не указано"))))
 
 (deftest planner-recomputes-context-for-the-delivered-prefix
-  (let [cards (mapv #(hash-map :title %) ["Планшет, Apple, память 32 ГБ"
-                                         "Планшет, Apple, память 64 ГБ"
-                                         "Планшет, Apple, память 128 ГБ"
-                                         "Планшет, Apple, память 256 ГБ"
-                                         "Чехол отдельно"])
+  (let [cards (mapv (fn [title currency] {:title title :price 4200 :currency currency})
+                    ["Планшет, Apple, память 32 ГБ" "Планшет, Apple, память 64 ГБ"
+                     "Планшет, Apple, память 128 ГБ" "Планшет, Apple, память 256 ГБ"
+                     "Чехол отдельно"]
+                    ["KGS" "KGS" "KGS" "KGS" "USD"])
         four (subvec cards 0 4)
-        ;; Precisely enough space for four titles *with* their common subject.
+        ;; Precisely enough space for four titles and their shared price unit.
         room (- 32767 (alength (.getBytes (r/render-results-rich four) "UTF-8")))
         opts {:prefix-html (apply str (repeat room \x))}
         page (r/result-page cards opts)]
     (is (= four page))
     (is (every? true? (map identical? four page)))
     (is (str/includes? (r/render-results-rich page opts) "<caption>Планшет, Apple</caption>"))
+    (is (= ["сом" "4\u202f200" "4\u202f200" "4\u202f200" "4\u202f200"]
+           (price-column (r/render-results-rich page opts))))
     (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich cards opts)))))
