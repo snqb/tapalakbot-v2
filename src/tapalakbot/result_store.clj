@@ -1,9 +1,8 @@
  (ns tapalakbot.result-store
-   "Bounded, expiring state for listing drill-down and deterministic pagination."
+   "Bounded, expiring state for listing drill-down and owned result views."
    (:require [clojure.string :as str]
              [clojure.tools.logging :as log]
-             [tapalakbot.result-order :as result-order]
-             [tapalakbot.render :as render]))
+             [tapalakbot.result-order :as result-order]))
 
 (def candidate-pool-limit 200)
 (def ^:private ad-cache-ttl-ms (* 2 60 60 1000))
@@ -14,7 +13,7 @@
   (atom {}))
 
 (def result-pools
-  "Opaque cursor ID to an immutable ranked candidate pool and current offset."
+  "Opaque cursor ID to an immutable candidate pool and confirmed documents."
   (atom {}))
 
  (defn cache-ads!
@@ -23,8 +22,8 @@
    (when (and owner-id (seq cards))
      (let [indexed (into {}
                          (map-indexed (fn [index card]
-                                        [(inc index)
-                                         (assoc card :result-index (inc index))])
+                                        (let [number (or (:result-index card) (inc index))]
+                                          [number (assoc card :result-index number)]))
                                       cards))]
        (swap! ad-cache update owner-id assoc
               :created-at (System/currentTimeMillis) :cards indexed)
@@ -91,119 +90,102 @@
  (defn- owner-pools [pools user-id]
    (remove (fn [[_ state]] (= user-id (:user-id state))) pools))
 
- (defn cache-result-pool!
-   "Atomically replace the owner's cached complete pool with its first view.
-    A cursor is retained even when the pool fits on one page so sort controls
-    can create another view without a new search."
-   ([user-id query cards shown-count]
-    (cache-result-pool! user-id query cards shown-count {}))
-   ([user-id query cards shown-count context]
-    (let [cards (vec cards)]
-      (when (seq cards)
-        (let [now (System/currentTimeMillis)
-              cursor-id (fresh-cursor-id)
-              page-end (min (count cards) (max 0 (int shown-count)))
-              indexed (mapv (fn [index card]
-                              (assoc card :result-index (inc index)))
-                            (range (count cards)) cards)
-              state {:user-id user-id
-                     :query query
-                     :source-pool indexed
-                     :cards indexed
-                     :offset page-end
-                     :context context
-                     :start 0
-                     :history []
-                     :sort-mode (:sort-mode context)
-                     :created-at (or (:cache-created-at context) now)}]
-          (swap! result-pools
-                 (fn [pools]
-                   (assoc (purge-expired (owner-pools pools user-id) now)
-                          cursor-id state)))
-          cursor-id)))))
+(defn cache-result-pool!
+  "Replace the owner's result pool; documents are bound only after confirmation."
+  [user-id query cards context]
+  (let [cards (mapv #(assoc %2 :result-index (inc %1)) (range) cards)]
+     (when (seq cards)
+       (let [now (System/currentTimeMillis)
+             cursor-id (fresh-cursor-id)
+             state {:user-id user-id :query query :source-pool cards :cards cards
+                    :documents {} :delivering? true :context context :sort-mode (:sort-mode context)
+                    :created-at (or (:cache-created-at context) now)}]
+         (swap! result-pools
+                #(assoc (purge-expired (owner-pools % user-id) now) cursor-id state))
+         cursor-id))))
 
 (defn bind-result-message!
-  "Bind controls to the exact confirmed Telegram message and representation."
-  [owner-id cursor-id message-id representation]
-  (when (and message-id (#{:rich :legacy} representation))
-    (swap! result-pools
-           (fn [pools]
-             (if (= owner-id (get-in pools [cursor-id :user-id]))
-               (update pools cursor-id assoc :message-id message-id :representation representation)
-               pools)))))
+  "Bind an independently confirmed physical document to its owner."
+  ([owner-id cursor-id message-id representation]
+   (bind-result-message! owner-id cursor-id message-id representation
+                         (get-in @result-pools [cursor-id :cards])))
+  ([owner-id cursor-id message-id representation cards]
+   (when (and message-id (#{:rich :legacy} representation))
+     (swap! result-pools
+            (fn [pools]
+              (if (= owner-id (get-in pools [cursor-id :user-id]))
+                (assoc-in pools [cursor-id :documents message-id]
+                          {:representation representation :cards (vec cards)})
+                pools))))))
+
+(defn complete-result-delivery!
+  "Release callback controls after this group's last send attempt."
+  [owner-id cursor-id]
+  (swap! result-pools
+         (fn [pools]
+           (if (= owner-id (get-in pools [cursor-id :user-id]))
+             (assoc-in pools [cursor-id :delivering?] false)
+             pools))))
 
 (defn reconcile-result-view!
-  "A callback from an uncertain proposed cursor proves that view was displayed."
+  "A callback from an uncertain proposed cursor proves that edit was displayed."
   [owner-id cursor-id message-id]
   (loop []
     (let [pools @result-pools
           now (System/currentTimeMillis)
           entry (some (fn [[id state]]
                         (when (and (= owner-id (:user-id state))
-                                   (= message-id (:message-id state))
-                                   (some? message-id)
+                                   (contains? (:documents state) message-id)
                                    (not (:reservation state))
                                    (<= (- now (:created-at state)) result-pool-ttl-ms)
                                    (= cursor-id (get-in state [:uncertain :cursor-id])))
                           [id (:uncertain state)]))
                       pools)]
       (when entry
-        (let [[old-id page] entry
-              updated (assoc (dissoc pools old-id) cursor-id (:next-state page))]
-          (if (compare-and-set! result-pools pools updated)
-            page
-            (recur)))))))
+        (let [[old-id view] entry
+              updated (assoc (dissoc pools old-id) cursor-id (:next-state view))]
+          (if (compare-and-set! result-pools pools updated) view (recur)))))))
 
 (defn prepare-result-view!
-  "Reserve a single owned callback without changing the delivered view."
+  "Reserve an owned sort/menu edit; old pagination callbacks are always stale."
   [owner-id cursor-id message-id action]
   (loop []
     (let [pools @result-pools
           state (get pools cursor-id)
+          document (get-in state [:documents message-id])
           now (System/currentTimeMillis)
           mode (:sort action)
           menu-action? (#{:sort-menu :sort-close} action)]
-      (if (or (nil? state) (nil? message-id)
+      (if (or (nil? state) (nil? document)
               (not= owner-id (:user-id state))
-              (not= message-id (:message-id state))
-              (:reservation state)
+              (:reservation state) (:delivering? state)
               (> (- now (:created-at state)) result-pool-ttl-ms)
               (and (:uncertain state) (not= action (get-in state [:uncertain :action])))
-              (and mode (not (contains? result-order/supported-modes mode)))
-              (and (= action :back) (empty? (:history state)))
-              (and (= action :next) (>= (:offset state) (count (:cards state)))))
+              (not (or menu-action? (contains? result-order/supported-modes mode))))
         nil
         (let [ordered (if mode
-                        (mapv (fn [index card] (assoc card :result-index (inc index)))
+                        (mapv #(assoc %2 :result-index (inc %1))
                               (range) (result-order/order-cards (:source-pool state) mode))
                         (:cards state))
-              start (cond menu-action? (:start state)
-                          mode 0 (= action :back) (first (peek (:history state)))
-                          :else (:offset state))
+              multi? (and mode (or (> (count (:documents state)) 1)
+                                   (< (count (:cards document)) (count ordered))))
+              cards (if mode ordered (:cards document))
               sort-mode (or mode (:sort-mode state))
               context (assoc (:context state) :cards ordered :sort-mode sort-mode
                              :sort-menu? (= action :sort-menu))
-              end (cond menu-action? (:offset state)
-                        (= action :back) (second (peek (:history state)))
-                        :else (+ start (count (render/result-page
-                                               (subvec ordered start)
-                                               (assoc context :pool-count (count ordered))))))
-              history (cond menu-action? (:history state)
-                            mode [] (= action :back) (pop (:history state))
-                            :else (conj (:history state) [(:start state) (:offset state)]))
               next-id (or (get-in state [:uncertain :cursor-id]) (fresh-cursor-id))
               token (random-uuid)
-              next-state (-> state
-                             (dissoc :uncertain)
-                             (assoc :cards ordered :start start :offset end
-                                    :history history :sort-mode sort-mode :context context))
-              page {:cursor-id next-id :token token :previous-cursor cursor-id :action action
-                    :next-state next-state :pool ordered :cards (subvec ordered start end)
+              next-state (cond-> (-> state (dissoc :uncertain)
+                                     (assoc :cards ordered :sort-mode sort-mode :context context))
+                           multi? (assoc :documents {})
+                           (and mode (not multi?))
+                           (assoc-in [:documents message-id :cards] ordered))
+              view {:cursor-id next-id :token token :previous-cursor cursor-id :action action
+                    :next-state next-state :pool ordered :cards cards :multi? multi?
                     :context context :sort-mode sort-mode :total (count ordered)
-                    :start (inc start) :end end :has-more (< end (count ordered))
-                    :has-back (boolean (seq history)) :representation (:representation state)}
+                    :representation (:representation document)}
               reserved (assoc-in pools [cursor-id :reservation] token)]
-          (if (compare-and-set! result-pools pools reserved) page (recur)))))))
+          (if (compare-and-set! result-pools pools reserved) view (recur)))))))
 
 (defn finish-result-view!
   "Commit a confirmed edit; retain one proposed view when the outcome is unknown."

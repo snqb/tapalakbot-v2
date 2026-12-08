@@ -49,10 +49,13 @@
                                            :selection {:accepted-count 30}})
         [table actions] (str/split html #"</table>")]
     (is (= 1 (count (re-seq #"<table\b" html))))
-    (is (every? #(str/includes? table %) ["6–7 из 42" "6." "7." "Планшет &lt;A&gt; &amp; B"
+    (is (str/starts-with? html "<p>6–7 из 42 · Цена ↓</p>"))
+    (is (every? #(str/includes? table %) ["6." "7." "Планшет &lt;A&gt; &amp; B"
                                            "120.50 USD" "8 000 сом" "128 ГБ"
                                            "повреждение" "Неясно, подойдёт ли"]))
     (is (not (re-find #"<a\b|<img\b|img\.example|Фотоэтикетка|Длинный разбор|10340" table)))
+    (is (re-find #">Вариант</th><th[^>]*>Кратко</th><th[^>]*>Цена</th>" table))
+    (is (re-find #"Планшет &lt;A&gt; &amp; B</td><td[^>]*>Память: 128 ГБ</td>" table))
     (is (= [["https://lalafo.kg/ad/1?a=1&amp;b=2" "6"] ["https://lalafo.kg/ad/2" "7"]]
            (mapv rest (re-seq #"<a href=\"([^\"]+)\">№(\d+)</a>" actions))))
     (is (not (re-find #"<img\b|img\.example|Фотоэтикетка|Длинный разбор|Проверить номер" actions)))
@@ -98,13 +101,73 @@
     (is (thrown? clojure.lang.ExceptionInfo
                  (r/render-results-rich [] {:prefix-html (apply str (repeat 499 "<p>x</p>"))})))))
 
-(deftest five-originals-not-five-projections
+(deftest all-originals-in-one-document-when-they-fit
   (let [cards (mapv #(hash-map :title (str "A" %) :desc (apply str (repeat 5000 "🙂"))
-                               :recommendation {:checks ["Проверка"]}) (range 8))
+                               :url (str "https://lalafo.kg/ad/" %)
+                               :recommendation {:checks ["Проверка"]}) (range 1 21))
         page (r/result-page cards {})]
-    (is (= (subvec cards 0 5) page))
+    (is (= 20 (count page)))
     (is (every? true? (map identical? page cards)))
-    (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich cards)))))
+    (is (= (mapv :url cards)
+           (mapv second (re-seq #"<a href=\"([^\"]+)\">№\d+</a>" (r/render-results-rich cards)))))))
+
+(deftest full-pool-splits-only-at-a-physical-limit
+  (let [cards (mapv (fn [i] {:result-index i :price 1000.50M :currency "KGS"
+                             :title (str "Объявление " i) :url (str "https://lalafo.kg/ad/" i)})
+                    (range 1 201))
+        opts {:pool-count 200}]
+    (loop [remaining cards delivered []]
+      (if (empty? remaining)
+        (is (every? true? (map identical? cards delivered)))
+        (let [page (r/result-page remaining opts)
+              n (count page)
+              html (r/render-results-rich page opts)]
+          (is (pos? n))
+          (is (= (mapv :result-index page)
+                 (mapv (comp parse-long second) (re-seq #">№(\d+)</a>" html))))
+          (is (= "сом" (first (price-column html))))
+          (when (< n (count remaining))
+            (is (thrown? clojure.lang.ExceptionInfo
+                         (r/render-results-rich (subvec remaining 0 (inc n)) opts))))
+          (recur (subvec remaining n) (into delivered page)))))))
+
+(deftest whole-seller-statements-survive-long-descriptions
+  (let [qualified "Включается.\nНо без кабеля не работает."
+        filler (apply str (repeat 10 "Подробная история продажи. "))
+        card {:title "Модель" :description (str qualified "\n\n" filler)
+              :decision {:risk :suspicious} :recommendation {:reason "Без дефектов."}}
+        html (r/render-results-rich [card])]
+    (is (str/includes? html "Проверить до оплаты · «Включается. Но без кабеля не работает.»"))
+    (is (not (str/includes? html "Без дефектов")))
+    (is (not (str/includes? html "история продажи"))))
+  (let [filler (apply str (repeat 6 "Очень долго лежал на складе, "))
+        ending "Остался один кабель. Но его не проверяли."
+        html (r/render-results-rich [{:desc (str filler "в коробке. " ending)}])]
+    (is (str/includes? html (str "«" ending "»")))
+    (is (not (str/includes? html filler))))
+  (let [claim "Работает, но только от сети"
+        html (r/render-results-rich [{:title "Модель" :desc (str claim ", " (apply str (repeat 100 \а)))}
+                                     {:title "Пусто" :recommendation {:reason "Выгодная покупка"}}])]
+    (is (not (str/includes? html "Работает")))
+    (is (not (str/includes? html "Выгодная покупка")))
+    (is (= 2 (count (re-seq #"<td[^>]*>—</td>" html))))))
+
+(deftest seller-keyword-tail-is-not-an-item-description
+  (let [title "Планшет, память 128 ГБ"
+        opening "Продаю iPad 5 поколения на 128гб"
+        prose (apply str (repeat 4 "Описание использования. "))
+        note (fn [desc] (r/render-results-rich [{:title title :desc desc}]))]
+    (is (str/includes? (note (str opening "\n" prose "\n\nnike spider man")) opening))
+    (is (not (str/includes? (note (str prose "\n\nnike spider man")) "nike spider man")))
+    (is (not (str/includes? (note (str opening "\nно объём не подтверждён. " prose)) opening)))))
+
+(deftest a-longer-prefix-can-introduce-a-caption-and-fit
+  (let [prefix (str "M" (apply str (repeat 400 "A")) "1, 128 ГБ, ")
+        cards (mapv #(hash-map :title (str prefix %)) ["Белый" "Белый" "Синий"])
+        bytes (alength (.getBytes (r/render-results-rich cards) "UTF-8"))
+        opts {:prefix-html (apply str (repeat (- 32767 bytes) \x))}]
+    (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich (take 2 cards) opts)))
+    (is (= cards (r/result-page cards opts)))))
 
 (deftest exact-subject-and-intact-differences
   (let [prefix "IPhone 13, Б/у, 128 ГБ"

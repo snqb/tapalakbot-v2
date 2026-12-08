@@ -9,7 +9,6 @@
             [tapalakbot.result-delivery :as delivery]
             [tapalakbot.result-order :as result-order]
             [tapalakbot.result-store :as result-store]
-            [tapalakbot.render :as render]
             [tapalakbot.tracking-ui :as tracking-ui]))
 
 (defn ensure-topic!
@@ -97,37 +96,49 @@
                                            (select-keys message [:price-min :price-max])))
             query (or (:query result) text)
             sort-mode (or (:sort-mode result) result-order/default-mode)
-            pool (result-order/order-cards (vec (or (seq (:pool result)) (:cards result) []))
-                                            sort-mode)
+            pool (mapv #(assoc %2 :result-index (inc %1))
+                       (range) (result-order/order-cards
+                                (vec (or (seq (:pool result)) (:cards result) [])) sort-mode))
             context {:query query :cards pool :selection (:selection result)
                      :collection (:collection result) :sort-mode sort-mode
                      :cache-created-at (:cache-created-at result)
                      :alert-keyboard (when (= :ok (:search-status result))
                                        (tracking-ui/context-button session-id (:request result)))}
-            cards (render/result-page pool (assoc context :pool-count (count pool)))
-            cursor (when (seq cards)
-                     (result-store/cache-result-pool! session-id query pool (count cards) context))
-            keyboard (delivery/results-keyboard cursor (> (count pool) (count cards)) context)
-            reply {:mode (if (seq cards) :shortlist :no-results)
+            cursor (when (seq pool)
+                     (result-store/cache-result-pool! session-id query pool context))
+            keyboard (delivery/results-keyboard cursor context)
+            reply {:mode (if (seq pool) :shortlist :no-results)
                    :intro (or (safe-agent-text (:text result) pool
                                                (get-in result [:request :advice :sources])) "")
-                   :cards cards :selection (:selection result) :collection (:collection result)
+                   :cards pool :selection (:selection result) :collection (:collection result)
                    :pool-count (count pool) :sort-mode sort-mode
                    :cta nil :assumptions []}]
         (when-let [mid (get @status-msg "message_id")]
           (try (tg/delete-message chat-id mid) (catch Exception _)))
-        (let [{:keys [message representation]}
-              (delivery/send-reply! chat-id reply {:keyboard keyboard :thread-id thread-id})]
-          (when (and cursor (get message "message_id"))
-            (result-store/bind-result-message! session-id cursor (get message "message_id")
-                                               representation)
-            (result-store/cache-ads! session-id pool)
-            (core/remember-view! session-id cards)))
+        (let [delivered (atom [])
+              result (try
+                       (delivery/send-reply!
+                        chat-id reply
+                        {:keyboard keyboard :thread-id thread-id
+                         :on-delivered
+                         (fn [{:keys [message representation cards]}]
+                           (when cursor
+                             (result-store/bind-result-message! session-id cursor
+                                                                (get message "message_id")
+                                                                representation cards)
+                             (swap! delivered into cards)
+                             (result-store/cache-ads! session-id @delivered)
+                             (core/remember-view! session-id @delivered)))})
+                       (finally
+                         (when cursor (result-store/complete-result-delivery! session-id cursor))))]
+          (when-not (:complete? result)
+            (log/warn :result-delivery-incomplete :session-id session-id
+                      :status (:status result))))
         ;; A clarification or subscription operation must not rename a purchase topic.
         (when (and (:query result) (= :ok (:search-status result)))
           (rename-topic! chat-id thread-id (:query result)))
         (log/info :conversation-delivered :session-id session-id
-                  :cards (count cards) :pool (count pool) :search-status (:search-status result)))
+                  :cards (count pool) :search-status (:search-status result)))
       (catch Exception e
         (log/error e :agent-error :session-id session-id)
         (when-let [mid (get @status-msg "message_id")]

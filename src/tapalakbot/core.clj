@@ -12,7 +12,6 @@
             [tapalakbot.locations :as locations]
             [tapalakbot.result-store :as result-store]
             [tapalakbot.result-order :as result-order]
-            [tapalakbot.render :as render]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.tools.logging :as log]))
@@ -419,38 +418,33 @@ reason — осторожная гипотеза «стоит проверить
          pool (if (seq @cards)
                 (filterv #(contains? accepted-ids (:id %)) (or (:cards checked) @cards))
                 [])
-         selected (when selected (assoc selected :cards pool))
-         page (render/result-page pool {:selection (:selection selected)
-                                        :collection (:collection selected)
-                                        :pool-count (count pool)
-                                        :sort-mode (if (some :recommendation pool)
-                                                     :recommended result-order/default-mode)})]
+         selected (when selected (assoc selected :cards pool))]
      (when checked
        (swap! session update "messages"
               (fn [messages]
                 (let [messages (vec messages) index (dec (count messages))]
                   (if (and (<= 0 index) (= "assistant" (get (peek messages) "role")))
                     (assoc-in messages [index "content"] agent-text) messages)))))
-     (when (seq pool) (result-store/cache-ads! user-id pool))
+     (when (seq pool) (result-store/clear-numbered-ads! user-id))
      (when selected
        (result-store/cache-search! user-id (:task-id (conversation/current session)) selected))
      (when (seq pool)
-       (conversation/remember-view! session page))
+       (conversation/remember-view! session []))
      (when-let [save (:on-save @tapalakbot)] (save user-id session))
      (when stream-cb (stream-cb agent-text))
      (log/info :ask-stream-done :text-len (count agent-text)
-               :candidates (count pool) :cards (count page)
+               :candidates (count pool) :cards (count pool)
                :search-status search-status)
-     {:text (or agent-text "") :cards page :pool pool
+     {:text (or agent-text "") :cards pool :pool pool
       :pool-count (count pool)
       :cache-created-at (:cache-created-at selected)
-      :has-more (> (count pool) (count page)) :stats @stats :query @query
+      :stats @stats :query @query
       :selection (:selection selected) :collection (:collection selected)
       :sort-mode (if (some :recommendation pool) :recommended result-order/default-mode)
       :search-status search-status :request (conversation/current session)})))
 
 (defn remember-view!
-  "Persist discussion references after deterministic pagination or reordering."
+  "Persist numbered references only after confirmed delivery or reordering."
   [user-id cards]
   (when (realized? tapalakbot)
     (let [bot @tapalakbot]

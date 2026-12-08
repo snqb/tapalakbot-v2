@@ -133,7 +133,8 @@
             accepted-ids (set (keep #(some-> (item-id %) str) cards))
             evaluated-ids (set (keep #(some-> % str) (:evaluated-ids result)))
             rejected-ids (remove accepted-ids evaluated-ids)
-            batch (render/result-page cards (notification-options title))]
+            batch (render/result-page (subvec cards 0 (min 5 (count cards)))
+                                      (notification-options title))]
         ;; JEV has made a completed decision about these IDs. They are not
         ;; positive listings and therefore do not depend on Telegram delivery.
         (doseq [item-id rejected-ids]

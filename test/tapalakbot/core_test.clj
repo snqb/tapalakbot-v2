@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [tapalakbot.core :as core]
+            [tapalakbot.result-store :as store]
             [tapalakbot.search :as search]))
 
 (deftest writer-never-receives-source-price-or-action-url
@@ -58,6 +59,25 @@
       (is (= :unavailable (:search-status result)))
       (is (nil? (:selection result)))
       (is (= [] (:cards result))))))
+
+(deftest complete-result-pool-is-not-a-confirmed-numbered-view
+  (let [cards (mapv (fn [id] {:id (str id) :title (str "Товар " id)}) (range 1 201))
+        user-id "complete-pool"
+        session (atom {"data" {"buying-request" {:task-id "full" :shown-cards [{:number 1 :id "old"}]}}})
+        bot {:sessions (atom {user-id session})}]
+    (with-redefs [core/tapalakbot (delay bot)
+                  store/ad-cache (atom {user-id {:created-at (System/currentTimeMillis)
+                                                 :cards {1 {:id "old"}}}})
+                  harness/handle-message-stream!
+                  (fn [& _]
+                    (reset! core/*captured-cards* cards)
+                    (reset! core/*captured-search* {:cards cards :search-status :ok})
+                    {:content "Варианты найдены."})]
+      (let [result (core/ask-stream user-id "товар" nil)]
+        (is (= cards (:cards result) (:pool result)))
+        (is (nil? (store/get-ad user-id 1)))
+        (is (empty? (:shown-cards (conversation/current session))))
+        (is (= cards (:cards (store/cached-search user-id "full"))))))))
 
 (deftest old-feedback-cannot-reject-the-newly-displayed-page
   (let [session (atom {})

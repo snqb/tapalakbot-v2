@@ -1,12 +1,22 @@
 (ns tapalakbot.result-flow-test
   (:require [clj-harness.telegram :as tg]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is use-fixtures]]
             [tapalakbot.bot :as bot]
             [tapalakbot.core :as t]
             [tapalakbot.telegram-conversation :as conversation]
             [tapalakbot.result-edit :as edit]
+            [tapalakbot.result-delivery :as delivery]
             [tapalakbot.result-store :as result-store]))
+
+(use-fixtures :each
+  (fn [f]
+    (with-redefs [tg/send-message (constantly {"message_id" 1})
+                  tg/edit-message (fn [& _])
+                  tg/delete-message (fn [& _])
+                  tg/edit-forum-topic (fn [& _])
+                  tg/answer-callback-query (fn [& _])]
+      (f))))
 
 (deftest initial-results-and-cached-sort-deliver-an-actionable-rich-document
   (let [run conversation/handle-message!
@@ -30,9 +40,11 @@
                         :cards pool :pool pool :query "дорожка" :search-status :ok})
        #'tg/send-message (fn [& _] {"message_id" 1})
        #'tg/send-md (fn [& args] (swap! intros conj args) {"ok" true})
-       #'tg/call (fn [method body]
-                   (when (= "sendRichMessage" method) (swap! sent conj body))
-                   {"ok" true "result" {"message_id" 2}})
+       #'delivery/send-rich! (fn [_ html keyboard thread-id]
+                               (swap! sent conj {"rich_message" {"html" html}
+                                                 "reply_markup" keyboard
+                                                 "message_thread_id" thread-id})
+                               {"message_id" 2})
        #'tg/edit-message (fn [& _])
        #'edit/edit-message! (fn [chat-id message-id representation html keyboard]
                               (swap! edited conj {:chat-id chat-id :message-id message-id
@@ -94,7 +106,7 @@
                   tg/answer-callback-query (fn [& args] (swap! answers conj args))
                   edit/edit-message! (fn [& args] (swap! edits conj args) :confirmed)]
       (let [owner "tg-42:-100:17"
-            cursor (result-store/cache-result-pool! owner "q" [{:id 1} {:id 2}] 1)
+            cursor (result-store/cache-result-pool! owner "q" [{:id 1} {:id 2}] {})
             callback {:callback-id "stale" :chat-id -100 :user-id 42
                       :thread-id 17 :msg-id 2 :data (str "page:" cursor)}]
         (result-store/bind-result-message! owner cursor 2 :rich)
@@ -105,79 +117,7 @@
     (is (every? #(true? (:show-alert (apply hash-map (rest %)))) @answers))
     (is (empty? @edits))))
 
-(deftest navigation-retries-failed-edits-and-rejects-old-buttons
-  (let [handle @#'bot/handle-callback
-        edits (atom [])
-        views (atom [])
-        fail? (atom true)
-        cards (mapv (fn [n] {:id n :title (str "Item " n) :price n :currency "KGS"
-                             :url (str "https://lalafo.kg/ad/" n)}) (range 1 12))]
-    (with-redefs [result-store/result-pools (atom {})
-                  result-store/ad-cache (atom {})
-                  tg/answer-callback-query (fn [& _])
-                  t/remember-view! (fn [_ page] (swap! views conj (mapv :id page)))
-                  edit/edit-message! (fn [_ message-id _ html keyboard]
-                                       (swap! edits conj [message-id html keyboard])
-                                       (if @fail? :rejected :confirmed))]
-      (let [owner "tg-42:-100:17"
-            cursor (result-store/cache-result-pool! owner "q" cards 5 {:cards cards})
-            base {:callback-id "page" :chat-id -100 :user-id 42 :thread-id 17 :msg-id 7}
-            callback (assoc base :data (str "page:" cursor))]
-        (result-store/bind-result-message! owner cursor 7 :rich)
-        (handle callback)
-        (is (empty? @views))
-        (reset! fail? false)
-        (handle callback)
-        (handle callback)
-        (is (= [[6 7 8 9 10]] @views))
-        (is (= 2 (count @edits)))
-        (let [buttons (mapcat identity (get-in (last @edits) [2 "inline_keyboard"]))
-              back (some #(when (= "Назад" (get % "text")) (get % "callback_data")) buttons)
-              next (some #(when (= "Дальше" (get % "text")) (get % "callback_data")) buttons)]
-          (handle (assoc base :data back))
-          (is (= [1 2 3 4 5] (last @views)))
-          (handle (assoc base :data next))
-          (is (= 3 (count @edits)))
-          (is (every? #(= 7 (first %)) @edits)))))))
 
-(deftest sorting-from-a-later-page-resets-the-displayed-range-and-closes-menu
-  (let [handle @#'bot/handle-callback
-        edits (atom [])
-        views (atom [])
-        cards (mapv (fn [n] {:id n :title (str "Item " n) :price n :currency "KGS"
-                             :url (str "https://lalafo.kg/ad/" n)}) (range 1 9))
-        callback-for (fn [keyboard prefix]
-                       (some #(let [data (get % "callback_data" "")]
-                                (when (str/starts-with? data prefix) data))
-                             (mapcat identity (get keyboard "inline_keyboard"))))]
-    (with-redefs [result-store/result-pools (atom {})
-                  result-store/ad-cache (atom {})
-                  tg/answer-callback-query (fn [& _])
-                  t/remember-view! (fn [_ page] (swap! views conj (mapv :id page)))
-                  edit/edit-message! (fn [_ message-id _ html keyboard]
-                                       (swap! edits conj {:id message-id :html html :keyboard keyboard})
-                                       :confirmed)]
-      (let [owner "tg-42:-100:17"
-            cursor (result-store/cache-result-pool! owner "q" cards 5
-                                                     {:cards cards :sort-mode :price-asc})
-            base {:callback-id "cb" :chat-id -100 :user-id 42 :thread-id 17 :msg-id 7}]
-        (result-store/bind-result-message! owner cursor 7 :rich)
-        (handle (assoc base :data (str "page:" cursor)))
-        (is (= [6 7 8] (last @views)))
-        (let [page-html (:html (last @edits))
-              open (callback-for (:keyboard (last @edits)) "order:")]
-          (handle (assoc base :data open))
-          (is (= page-html (:html (last @edits))))
-          (is (= [[6 7 8]] @views))
-          (let [sort-data (callback-for (:keyboard (last @edits)) "sort:price-desc:")]
-            (handle (assoc base :data sort-data))
-            (is (= [8 7 6 5 4] (last @views)))
-            (is (= 8 (:id (result-store/get-ad owner 1))))
-            (is (nil? (callback-for (:keyboard (last @edits)) "sort:")))
-            (is (nil? (callback-for (:keyboard (last @edits)) "back:")))
-            (handle (assoc base :data sort-data))
-            (is (= 3 (count @edits)))
-            (is (every? #(= 7 (:id %)) @edits))))))))
 
 (deftest empty-success-offers-alert-setup-without-a-result-cursor
   (let [sent (atom [])]
@@ -189,9 +129,11 @@
                                   :queries ["планшет"] :price-max 5000}})
        #'tg/send-message (fn [& _] {"message_id" 1})
        #'tg/send-md (fn [& _] {"ok" true})
-       #'tg/call (fn [method body]
-                   (when (= "sendRichMessage" method) (swap! sent conj body))
-                   {"ok" true "result" {"message_id" 2}})
+       #'delivery/send-rich! (fn [_ html keyboard thread-id]
+                               (swap! sent conj {"rich_message" {"html" html}
+                                                 "reply_markup" keyboard
+                                                 "message_thread_id" thread-id})
+                               {"message_id" 2})
        #'tg/edit-message (fn [& _])
        #'tg/delete-message (fn [& _])
        #'conversation/rename-topic! (fn [& _])}
@@ -200,3 +142,65 @@
     (let [buttons (mapcat identity (get-in (last @sent) ["reply_markup" "inline_keyboard"]))]
       (is (= ["🔔"] (mapv #(get % "text") buttons)))
       (is (= 19 (get (last @sent) "message_thread_id"))))))
+
+(deftest overflow-sort-publishes-confirmed-prefix-without-replaying-unknown-send
+  (let [sent (atom [])
+        attempts (atom 0)
+        sorting? (atom false)
+        edits (atom [])
+        cards (mapv (fn [n] {:id n :title (str "Item " n) :price n :currency "KGS"
+                              :url (str "https://lalafo.kg/ad/" n "/"
+                                        (apply str (repeat 1000 "x")))})
+                    (range 1 81))
+        owner "tg-42:-100:17"]
+    (with-redefs [result-store/result-pools (atom {})
+                  result-store/ad-cache (atom {})
+                  t/ask-stream (fn [& _] {:cards cards :pool cards :query "q" :search-status :ok})
+                  t/remember-view! (fn [& _])
+                  tg/delete-message (fn [& _])
+                  tg/answer-callback-query (fn [& _])
+                  edit/edit-message! (fn [& args] (swap! edits conj args) :confirmed)
+                  delivery/send-rich!
+                  (fn [_ html keyboard thread-id]
+                    (if (and @sorting? (= 2 (swap! attempts inc)))
+                      nil
+                      (let [id (+ 10 (count @sent))]
+                        (swap! sent conj {:html html :keyboard keyboard
+                                          :thread-id thread-id :id id})
+                        {"message_id" id})))]
+      (conversation/handle-message! {:chat-id -100 :user-id 42 :thread-id 17 :text "q"})
+      (let [initial-count (count @sent)
+            first-message (first @sent)
+            order-data (get-in first-message [:keyboard "inline_keyboard" 0 0 "callback_data"])
+            cursor (subs order-data (count "order:"))
+            callback {:callback-id "cb" :chat-id -100 :user-id 42 :thread-id 17
+                      :msg-id (:id first-message)}]
+        (is (< 1 initial-count))
+        (is (= 80 (:id (result-store/get-ad owner 80))))
+        (reset! sorting? true)
+        (@#'bot/handle-callback (assoc callback :data (str "sort:price-desc:" cursor)))
+        (is (= 2 @attempts))
+        (is (= (inc initial-count) (count @sent)))
+        (is (= 80 (:id (result-store/get-ad owner 1))))
+        (is (nil? (result-store/get-ad owner 80)))
+        (is (empty? @edits))
+        (@#'bot/handle-callback (assoc callback :data order-data))
+        (is (= 2 @attempts))))))
+
+(deftest initial-unknown-overflow-keeps-only-confirmed-numbered-prefix
+  (let [calls (atom 0)
+        cards (mapv (fn [n] {:id n :title (str "Item " n) :price n :currency "KGS"
+                              :url (str "https://lalafo.kg/ad/" n "/"
+                                        (apply str (repeat 1000 "x")))})
+                    (range 1 81))
+        owner "tg-42:-100:17"]
+    (with-redefs [result-store/result-pools (atom {})
+                  result-store/ad-cache (atom {})
+                  t/ask-stream (fn [& _] {:cards cards :pool cards :query "q" :search-status :ok})
+                  t/remember-view! (fn [& _])
+                  tg/delete-message (fn [& _])
+                  delivery/send-rich! (fn [& _] (when (= 1 (swap! calls inc)) {"message_id" 7}))]
+      (conversation/handle-message! {:chat-id -100 :user-id 42 :thread-id 17 :text "q"})
+      (is (= 2 @calls))
+      (is (= 1 (:id (result-store/get-ad owner 1))))
+      (is (nil? (result-store/get-ad owner 80))))))

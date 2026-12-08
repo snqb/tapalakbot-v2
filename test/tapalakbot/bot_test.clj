@@ -106,10 +106,10 @@
                         :image "https://img.example/iphone-13.jpg"
                         :platform :lalafo}]
                :assumptions []}]
-    (with-redefs [tg/send-rich-message
-                  (fn [chat-id & options]
+    (with-redefs [delivery/send-rich!
+                  (fn [chat-id html keyboard thread-id]
                     (swap! sent conj {:chat-id chat-id
-                                      :options (apply hash-map options)})
+                                      :options {:html html :keyboard keyboard :thread-id thread-id}})
                     {"ok" true
                      "result" {"message_id" (count @sent)
                                "rich_message" {}}})]

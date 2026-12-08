@@ -44,12 +44,64 @@
               (str label ": " value)))
           rows)))
 
-(defn- seller-note [{:keys [desc title] :as card} title-fields]
-  (when (and (string? desc) (<= (count desc) 55))
-    (let [s (str/trim desc)]
-      (when (and (not= s title) (not (title-fields (str/lower-case s)))
-                 (= [s] (facts/description-points card)))
-        (str "Продавец: " s)))))
+(defn- quoted-statement [block title-fields]
+  (let [s (-> block str/trim (str/replace #"^[-*•–—]\s+" "") (str/replace #"\s+" " "))
+        bare (str/replace (str/lower-case s) #"[.!?]+$" "")]
+    (when (and (<= 1 (count s) 72)
+               (re-find #"\p{L}" s)
+               (not (re-find #"[:：,;…]$|\.\.\.$" s))
+               (= (count (re-seq #"\(" s)) (count (re-seq #"\)" s)))
+               (not (title-fields bare))
+               (= s (str/join " " (facts/description-points {:desc s}))))
+      (str "«" s "»"))))
+
+;; Grammatical continuation, not product vocabulary or a relevance filter.
+(def ^:private continuation
+  #"(?iuU)^\s*(?:но|не|нет|без|кроме|однако|только|если|при|котор\p{L}*|but|not|except|only)\b")
+
+(defn- closing-quote [paragraph title-fields]
+  ;; Never take an optimistic opening sentence and silently drop its ending.
+  ;; A compact final statement can stand alone; if it starts as a dependent
+  ;; qualification, carry its preceding sentence too or omit the excerpt.
+  (when-not (re-find #"\R" paragraph)
+    (let [s (str/trim paragraph)
+          parts (facts/description-points {:desc s})
+          last-point (peek parts)]
+      (when (and (next parts) (= s (str/join " " parts)))
+        (quoted-statement (if (re-find continuation last-point)
+                            (str (nth parts (- (count parts) 2)) " " last-point)
+                            last-point)
+                          title-fields)))))
+
+(defn- catalogue-lead [paragraph title-fields]
+  ;; Many sellers start a line-per-feature list with the exact model/size.
+  ;; Require a quantity corroborated by the title, or a following labeled
+  ;; catalogue field. Don't detach a following grammatical qualification.
+  (let [[opening following] (str/split paragraph #"\R" 3)
+        compact (str/replace (str/lower-case opening) #"\s+" "")]
+    (when (and following (re-find #"\d" opening)
+               (not (re-find #"[:：,;–—-]\s*$" opening))
+               (not (re-find continuation following))
+               (or (re-find #"^\s*[^:：]{1,40}[:：]\s*\S" following)
+                   (some (fn [field]
+                           (some #(str/includes? compact (str/replace % #"\s+" ""))
+                                 (re-seq #"\d+(?:[.,]\d+)?\s*\p{L}+" field)))
+                         title-fields)))
+      opening)))
+
+(defn- seller-note [{:keys [desc description]} title-fields]
+  (when-let [source (or desc description)]
+    (when (string? source)
+      (let [blocks (str/split (str/trim source) #"\R[ \t]*\R|\R(?=[ \t]*[-*•–—][ \t]+)")
+            lead (first blocks)
+            quote-block #(quoted-statement % title-fields)]
+        ;; Respect seller paragraph/list boundaries, including line-wrapped
+        ;; caveats. Never mine arbitrary tail paragraphs (often search tags).
+        (or (when (and (next blocks) (<= (count source) 72)) (quote-block source))
+            (when lead (or (quote-block lead)
+                           (some-> (catalogue-lead lead title-fields) quote-block)
+                           (closing-quote lead title-fields)))
+            (some #(when (re-find #"^\s*[-*•–—]\s+" %) (quote-block %)) (next blocks)))))))
 
 (defn nuance
   "One comparison note. Safety and uncertainty take precedence over a positive
@@ -75,15 +127,16 @@
                        (= risk "missing")
                        (#{"weak" "missing"} (some-> (:evidence decision) name)))
         warnings (keep identity [free-condition (when damaged? damage) (when unknown? unknown)
-                                 caution (when uncertain? "Неясно, подойдёт ли")])]
+                                 caution (when uncertain? "Неясно, подойдёт ли")])
+        title-fields (into #{(str/lower-case (str title))}
+                           (map #(-> % str/trim str/lower-case))
+                           (str/split (str title) #","))
+        detail (or (short-fact card title-fields) (seller-note card title-fields))]
     (if (seq warnings)
-      (str/join " · " warnings)
-      (let [title-fields (into #{} (map #(-> % str/trim str/lower-case))
-                               (str/split (str title) #","))]
-        (or (short-fact card title-fields)
-            (seller-note card title-fields)
-            ;; Never restate «Новое» as an unqualified positive after a seller's
-            ;; «почти новое» or «не новое». This rule does not suppress warnings.
-            (when (and state (not (str/includes? (str/lower-case (str title))
-                                                (str/lower-case state))))
-              state))))))
+      (str/join " · " (cond-> (vec warnings) detail (conj detail)))
+      (or detail
+          ;; Never restate «Новое» as an unqualified positive after a seller's
+          ;; «почти новое» or «не новое». This rule does not suppress warnings.
+          (when (and state (not (str/includes? (str/lower-case (str title))
+                                              (str/lower-case state))))
+            state)))))
