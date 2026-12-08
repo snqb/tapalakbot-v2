@@ -36,9 +36,13 @@
   [price currency]
   (amount-with-unit (format-price price) (when (some? price) (currency-html currency))))
 
-(defn- source-link [url label]
+(defn- source-href [url]
   (when (and (string? url) (re-matches #"https?://[^\s/]+(?:/[^\s]*)?" url))
-    (str "<a href=\"" (escape-html url) "\">" label "</a>")))
+    (escape-html url)))
+
+(defn- linked-title [title href]
+  (let [label (escape-html title)]
+    (if href (str "<a href=\"" href "\">" label "</a>") label)))
 
 (defn- display-title [title]
   (if (str/blank? title) "Объявление" title))
@@ -46,9 +50,9 @@
 (defn render-card
   "Compact single listing for the legacy text fallback; the caller supplies its number."
   [{:keys [price currency url] :as card}]
-  (str (escape-html (display-title (:title card))) " — <b>" (format-money price currency) "</b>"
-       (when-let [note (advice/nuance card)] (str " · " (escape-html note)))
-       (when-let [link (source-link url "Открыть")] (str " · " link))))
+  (str (linked-title (display-title (:title card)) (source-href url))
+       " — <b>" (format-money price currency) "</b>"
+       (when-let [note (advice/nuance card)] (str " · " (escape-html note)))))
 
 (defn selection-summary-text
   "Describe only source counts and completed selection decisions."
@@ -104,33 +108,39 @@
                      (or (> n 1) (re-find #"\p{L}.*\d" (first common))))
             (str/join ", " common)))))))
 
-(defn- listing-row [offset {:keys [result-index url title price currency] :as card}]
-  (let [number (escape-html (or result-index (inc offset)))
-        title (display-title title)]
-    {:number number :title title :fields (str/split title #", " -1)
+(defn- listing-row [number {:keys [result-index url title price currency] :as card}]
+  (let [title (display-title title)]
+    {:number (or result-index number) :title title :fields (str/split title #", " -1)
      :note (escape-html (or (advice/nuance card) "—"))
      :amount (format-price price)
      :unit (when (some? price) (currency-html currency))
-     :link (source-link url (str "№" number))}))
+     :href (source-href url)}))
 
-(defn- row-html [cut shared-unit {:keys [number title note amount unit]}]
-  (str "<tr><td valign=\"top\"><b>" number ".</b> " (escape-html (if cut (subs title cut) title))
+(defn- row-html [cut shared-unit {:keys [number title note amount unit href]}]
+  (str "<tr><td valign=\"top\"><b>" (escape-html number) ".</b> "
+       (linked-title (if cut (subs title cut) title) href)
        "</td><td valign=\"top\">" note "</td><td align=\"right\" valign=\"top\">"
        (if shared-unit (str/replace amount \space \u202f) (amount-with-unit amount unit))
        "</td></tr>"))
 
-(def ^:private link-separator " · ")
+(defn result-header
+  "Inline HTML shared by Rich and legacy pages. Ranges are global listing numbers;
+   a labeled group's count is its own size, not the last number in the group."
+  [start end {:keys [result-group pool-count group-start sort-mode] :or {group-start 1}}]
+  (let [label (case result-group :direct "Подходят под запрос" :possible "С оговорками" nil)
+        span (str (escape-html start) (when (not= start end) (str "–" (escape-html end))))]
+    (str (if label
+           (str "<b>" label (when pool-count (str ": " (escape-html pool-count))) "</b>"
+                (when-not (and pool-count (= start group-start) (= end (+ group-start pool-count -1)))
+                  (str " · № " span)))
+           (str span (when pool-count (str " из " (escape-html pool-count)))))
+         (when sort-mode (str " · " (result-order/mode-label sort-mode))))))
 
-(defn- table-document [rows {:keys [pool-count sort-mode]} subject unit body links]
-  (let [start (:number (first rows))
-        end (:number (peek rows))]
-    (str "<p>" start (when (not= start end) (str "–" end))
-         (when pool-count (str " из " (escape-html pool-count)))
-         (when sort-mode (str " · " (result-order/mode-label sort-mode))) "</p>"
-         "<table striped>" (when subject (str "<caption>" (escape-html subject) "</caption>"))
-         "<tr><th align=\"left\">Вариант</th><th align=\"left\">Кратко</th><th align=\"right\">"
-         (or unit "Цена") "</th></tr>" body "</table>"
-         (when links (str "<p>Открыть: " links "</p>")))))
+(defn- table-document [rows opts subject unit body]
+  (str "<p>" (result-header (:number (first rows)) (:number (peek rows)) opts) "</p>"
+       "<table striped>" (when subject (str "<caption>" (escape-html subject) "</caption>"))
+       "<tr><th align=\"left\">Вариант</th><th align=\"left\">Кратко</th><th align=\"right\">"
+       (or unit "Цена") "</th></tr>" body "</table>"))
 
 (defn- common-unit [rows]
   (let [unit (:unit (first rows))]
@@ -140,11 +150,8 @@
   (if (seq rows)
     (let [subject (shared-subject rows)
           cut (when subject (+ 2 (count subject)))
-          unit (common-unit rows)
-          links (seq (keep :link rows))]
-      (table-document rows opts subject unit
-                      (str/join (map #(row-html cut unit %) rows))
-                      (when links (str/join link-separator links))))
+          unit (common-unit rows)]
+      (table-document rows opts subject unit (str/join (map #(row-html cut unit %) rows))))
     "<p>Подходящих вариантов не подтверждено.</p>"))
 
 (defn- out-of-room! [n]
@@ -153,7 +160,7 @@
 (defn- room-by-count [room rows unit]
   ;; Charge each unshortened row and escaped href once per price representation.
   (vec (reductions budget/minus room
-                   (map #(budget/cost (str (row-html nil unit %) (:link %))) rows))))
+                   (map #(budget/cost (row-html nil unit %)) rows))))
 
 (defn- fitting-count [rows opts room]
   ;; An additional title can *introduce* a shared caption and shrink the body.
@@ -162,8 +169,7 @@
   (let [unit (:unit (first rows))
         uniform (if unit (count (take-while #(= unit (:unit %)) rows)) 0)
         factored (delay (room-by-count room (subvec rows 0 uniform) unit))
-        mixed (delay (room-by-count room rows nil))
-        link-counts (vec (reductions + 0 (map #(if (:link %) 1 0) rows)))]
+        mixed (delay (room-by-count room rows nil))]
     (loop [n (count rows)]
       (when (zero? n) (out-of-room! 1))
       (let [unit (when (<= n uniform) unit)
@@ -173,14 +179,12 @@
           (let [page (subvec rows 0 n)
                 subject (shared-subject page)
                 saved (if subject (* n (first (budget/cost (str (escape-html subject) ", ")))) 0)
-                links (nth link-counts n)
-                frame (table-document page opts subject unit ""
-                                      (when (pos? links) (str/join link-separator (repeat links ""))))]
+                frame (table-document page opts subject unit "")]
             (if (budget/fits? [(+ bytes saved) tags] (budget/cost frame))
               n
               (recur (dec n)))))))))
 
-(defn- possible-rows [cards room]
+(defn- possible-rows [cards start room]
   ;; Even a future caption cannot remove a row's last title field, note or
   ;; link. Stop before constructing projections for hundreds of later cards
   ;; when (for example) the first two escaped URLs already fill the document.
@@ -188,8 +192,8 @@
     (let [i (count rows)]
       (if (= i (count cards))
         rows
-        (let [row (listing-row i (nth cards i))
-              minimum (str (escape-html (peek (:fields row))) (:note row) (:link row))
+        (let [row (listing-row (+ start i) (nth cards i))
+              minimum (str (linked-title (peek (:fields row)) (:href row)) (:note row))
               remaining (budget/minus room (budget/cost minimum))]
           (if (every? #(not (neg? %)) remaining)
             (recur (conj rows row) remaining)
@@ -201,7 +205,7 @@
   [cards opts]
   (let [cards (vec cards)
         room (budget/minus budget/limit (budget/cost (str (:prefix-html opts) (selection-details opts))))
-        rows (possible-rows cards room)]
+        rows (possible-rows cards (or (:group-start opts) 1) room)]
     (if (empty? rows)
       (if (budget/fits? room (budget/cost (page-body rows opts))) cards (out-of-room! 0))
       (subvec cards 0 (fitting-count rows opts room)))))
@@ -210,7 +214,8 @@
   "Render exactly the supplied cards or fail. Trusted :prefix-html counts toward the budget."
   ([cards] (render-results-rich cards {}))
   ([cards opts]
-   (let [rows (into [] (map-indexed listing-row) cards)
+   (let [start (or (:group-start opts) 1)
+         rows (into [] (map-indexed #(listing-row (+ start %1) %2)) cards)
          html (str (:prefix-html opts) (page-body rows opts) (selection-details opts))]
      (if (budget/fits? budget/limit (budget/cost html)) html (out-of-room! (count rows))))))
 

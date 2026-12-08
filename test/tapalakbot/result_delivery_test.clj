@@ -3,7 +3,8 @@
             [clj-harness.telegram :as tg]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [tapalakbot.result-delivery :as delivery])
+            [tapalakbot.result-delivery :as delivery]
+            [tapalakbot.result-pages :as pages])
   (:import [com.sun.net.httpserver HttpServer HttpHandler]
            [java.net InetSocketAddress]
            [java.net.http HttpTimeoutException]))
@@ -15,12 +16,19 @@
            :image (str "https://img.example/" i ".jpg")})
         (range 1 (inc n))))
 
-(deftest controls-never-offer-pagination
+(deftest controls-offer-only-available-page-directions
   (let [alert {"text" "🔔" "callback_data" "alert:owned"}
-        context {:cards (cards 1) :alert-keyboard {"inline_keyboard" [[alert]]}}]
-    (is (= [[{"text" "Порядок" "callback_data" "order:cursor"} alert]]
-           (get (delivery/results-keyboard "cursor" context) "inline_keyboard")))
-    (is (= [[alert]] (get (delivery/results-keyboard nil context) "inline_keyboard")))))
+        context {:cards (cards 1) :alert-keyboard {"inline_keyboard" [[alert]]}}
+        rows #(get (delivery/results-keyboard "cursor" %) "inline_keyboard")]
+    (is (= [[{"text" "Порядок" "callback_data" "order:cursor"} alert]] (rows context)))
+    (is (= [[alert]] (get (delivery/results-keyboard nil context) "inline_keyboard")))
+    (is (= [{"text" "Дальше →" "callback_data" "page:cursor"}]
+           (first (rows (assoc context :has-next? true)))))
+    (is (= [{"text" "← Назад" "callback_data" "back:cursor"}]
+           (first (rows (assoc context :has-back? true)))))
+    (is (= ["back:cursor" "page:cursor"]
+           (mapv #(get % "callback_data")
+                 (first (rows (assoc context :has-back? true :has-next? true))))))))
 
 (deftest menu-exposes-available-sort-modes
   (let [context {:sort-menu? true :cards (cards 3)}
@@ -63,17 +71,33 @@
     (is (not (str/includes? (:html (first @sent)) "<img")))
     (is (= 17 (:thread-id (first @sent))))))
 
-(deftest legacy-fallback-splits-at-card-boundaries
+(deftest legacy-fallback-pages-at-intact-card-boundaries
   (let [sent (atom [])
-        source (mapv #(update % :title str (apply str (repeat 300 "x"))) (cards 20))]
+        source (mapv #(update % :title str (apply str (repeat 300 "x"))) (cards 20))
+        context {:result-group :possible :group-start 1 :pool-count (count source)}
+        confirmed (atom nil)]
     (with-redefs [delivery/send-rich! (fn [& _] {"ok" false})
-                  tg/send-message (fn [_ text & _]
-                                    (swap! sent conj text)
+                  tg/send-message (fn [_ text & options]
+                                    (swap! sent conj {:text text :options (apply hash-map options)})
                                     {"message_id" (count @sent)})]
-      (is (:complete? (delivery/send-reply! 42 {:cards source} {}))))
-    (is (< 1 (count @sent)))
-    (is (every? #(<= (alength (.getBytes % "UTF-8")) 4096) @sent))
-    (is (every? #(str/includes? (str/join "\n" @sent) (:url %)) source))))
+      (is (:complete? (delivery/send-reply!
+                      42 {:cards source} {:cursor-id "legacy" :context context
+                                          :on-delivered #(reset! confirmed %)}))))
+    (is (= 1 (count @sent)))
+    (is (= :legacy (:representation @confirmed)))
+    (is (< 0 (count (:cards @confirmed)) (count source)))
+    (is (= (:content @confirmed) (:text (first @sent))))
+    (is (= "page:legacy"
+           (get-in (first @sent) [:options :reply_markup "inline_keyboard" 0 0 "callback_data"])))
+    (loop [offset 0 delivered []]
+      (if (= offset (count source))
+        (is (= source delivered))
+        (let [{:keys [cards content next-offset]} (pages/page source :legacy context offset)]
+          (is (seq cards))
+          (is (<= (alength (.getBytes ^String content "UTF-8")) 4096))
+          (is (str/includes? content "С оговорками"))
+          (is (every? #(str/includes? content (:url %)) cards))
+          (recur next-offset (into delivered cards)))))))
 
 (deftest empty-results-keep-intro-and-controls
   (let [sent (atom [])

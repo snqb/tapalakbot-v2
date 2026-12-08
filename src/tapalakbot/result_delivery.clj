@@ -5,8 +5,8 @@
    [clj-harness.telegram :as tg]
    [clojure.string :as str]
    [clojure.tools.logging :as log]
-   [tapalakbot.render :as render]
-   [tapalakbot.result-order :as result-order])
+   [tapalakbot.result-order :as result-order]
+   [tapalakbot.result-pages :as pages])
   (:import [java.net URI]
            [java.net.http HttpClient HttpClient$Version HttpRequest
             HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
@@ -25,9 +25,14 @@
        (some :recommendation cards) (conj (option :recommended)))]))
 
 (defn results-keyboard
-  "Attach sorting and the owned alert setup to a result document."
+  "Attach only available page directions, sorting and the owned alert setup."
   [cursor-id context]
   (let [menu? (and cursor-id (:sort-menu? context))
+        navigation (cond-> []
+                     (and cursor-id (:has-back? context))
+                     (conj (button "← Назад" (str "back:" cursor-id)))
+                     (and cursor-id (:has-next? context))
+                     (conj (button "Дальше →" (str "page:" cursor-id))))
         actions (into (cond-> []
                         cursor-id
                         (conj (if menu?
@@ -35,6 +40,7 @@
                                 (button "Порядок" (str "order:" cursor-id)))))
                       (mapcat identity) (get-in context [:alert-keyboard "inline_keyboard"]))
         rows (cond-> []
+               (seq navigation) (conj navigation)
                (seq actions) (conj actions)
                menu? (into (sort-rows cursor-id context)))]
     (when (seq rows) {"inline_keyboard" rows})))
@@ -90,65 +96,38 @@
       (log/warn :result-delivery-failed :kind kind :class (.getName (class e)))
       {:status :unknown})))
 
-(defn- legacy-cards [cards]
-  (str/join
-   "\n\n"
-   (map-indexed
-    (fn [index card]
-      (str "<b>" (or (:result-index card) (inc index)) ".</b> "
-           (render/render-card card)))
-    cards)))
-
-(defn legacy-page [cards]
-  (let [text (legacy-cards cards)]
-    (when (<= (alength (.getBytes text "UTF-8")) 4096) text)))
-
-(defn- legacy-prefix [cards]
-  (loop [n (count cards)]
-    (cond
-      (zero? n) (throw (ex-info "Listing exceeds legacy message capacity" {}))
-      (legacy-page (subvec cards 0 n)) (subvec cards 0 n)
-      :else (recur (dec n)))))
-
 (defn send-reply!
-  "Send every card, stopping on the first unknown or rejected delivery.
-   Invoke on-delivered only after Telegram confirms a physical document."
-  [chat-id {:keys [intro cards selection collection sort-mode pool-count]}
-   {:keys [keyboard thread-id on-delivered]}]
+  "Deliver one page; the cached group owns the remainder.
+   Confirm a document only after Telegram returns its message identity."
+  [chat-id {:keys [intro cards selection] :as reply}
+   {:keys [keyboard thread-id on-delivered cursor-id context]}]
   (let [cards (vec cards)
-        opts {:selection selection :collection collection :sort-mode sort-mode
-              :pool-count pool-count}]
+        opts (merge (select-keys reply [:selection :collection :sort-mode :pool-count])
+                    context)]
     (when (and (empty? cards) (not (str/blank? intro)))
       (attempt :markdown #(tg/send-md chat-id intro :thread-id thread-id)))
-    (if-not (or (seq cards) selection keyboard)
+    (if-not (or (seq cards) selection keyboard (:alert-keyboard context))
       {:documents [] :complete? true}
-      (loop [remaining cards representation :rich documents [] empty-doc? (empty? cards)]
-        (let [page (if empty-doc? []
-                       (if (= representation :rich)
-                         (render/result-page remaining opts)
-                         (legacy-prefix remaining)))
-              content (if (= representation :rich)
-                        (render/render-results-rich page opts)
-                        (if empty-doc? "Подходящих вариантов не подтверждено."
-                            (legacy-page page)))
+      (loop [representation :rich]
+        (let [{:keys [content next-offset] :as page} (pages/page cards representation opts 0)
+              controls (or (results-keyboard
+                            cursor-id (assoc opts :has-back? false
+                                                  :has-next? (< next-offset (count cards))))
+                           keyboard)
               outcome (if (= representation :rich)
                         (attempt :rich-text
-                                 #(send-rich! chat-id content keyboard thread-id))
+                                 #(send-rich! chat-id content controls thread-id))
                         (attempt :legacy
                                  #(tg/send-message chat-id content :parse-mode "HTML" :preview false
-                                                   :reply_markup keyboard :thread-id thread-id)))]
+                                                   :reply_markup controls :thread-id thread-id)))]
           (cond
             (= :confirmed (:status outcome))
-            (let [document {:message (:message outcome) :representation representation :cards page}
-                  documents (conj documents document)
-                  remaining (subvec remaining (count page))]
+            (let [document (assoc page :message (:message outcome))]
               (when on-delivered (on-delivered document))
-              (if (or empty-doc? (empty? remaining))
-                {:documents documents :complete? true
-                 :message (:message document) :representation representation}
-                (recur remaining representation documents false)))
+              {:documents [document] :complete? true
+               :message (:message document) :representation representation})
 
             (and (= :rich representation) (= :rejected (:status outcome)))
-            (recur remaining :legacy documents empty-doc?)
+            (recur :legacy)
 
-            :else {:documents documents :complete? false :status (:status outcome)}))))))
+            :else {:documents [] :complete? false :status (:status outcome)}))))))

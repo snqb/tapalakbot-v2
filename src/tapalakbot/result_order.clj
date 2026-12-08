@@ -14,6 +14,17 @@
     :relevance "По соответствию"
     "Цена ↑"))
 
+(defn group-cards
+  "Separate existing selector decisions without re-evaluating or dropping a card."
+  [cards]
+  (let [groups (group-by #(if (#{:direct "direct"} (get-in % [:decision :fit]))
+                           :direct :possible)
+                         cards)]
+    (into [] (keep (fn [kind]
+                     (when-let [items (seq (get groups kind))]
+                       {:result-group kind :cards (vec items)})))
+          [:direct :possible])))
+
  (defn- fit-rank [card]
    (let [fit (get-in card [:decision :fit])]
      (cond

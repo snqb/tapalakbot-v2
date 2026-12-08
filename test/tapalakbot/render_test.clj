@@ -36,7 +36,7 @@
       (is (= ["Цена" expected "7.50 сом"]
              (price-column (r/render-results-rich [other known])))))))
 
-(deftest one-passive-table-with-numbered-links-and-no-photos
+(deftest source-titles-open-their-own-listings
   (let [cards [{:result-index 6 :title "Планшет <A> & B" :price 120.50M :currency "USD"
                 :price-kgs 10340 :url "https://lalafo.kg/ad/1?a=1&b=2"
                 :image "https://img.example/1.jpg" :images ["https://img.example/other.jpg"]
@@ -47,19 +47,36 @@
                 :url "https://lalafo.kg/ad/2" :decision {:fit "possible" :condition "damaged"}}]
         html (r/render-results-rich cards {:pool-count 42 :sort-mode :price-desc
                                            :selection {:accepted-count 30}})
-        [table actions] (str/split html #"</table>")]
+        [table footer] (str/split html #"</table>")]
     (is (= 1 (count (re-seq #"<table\b" html))))
     (is (str/starts-with? html "<p>6–7 из 42 · Цена ↓</p>"))
     (is (every? #(str/includes? table %) ["6." "7." "Планшет &lt;A&gt; &amp; B"
                                            "120.50 USD" "8 000 сом" "128 ГБ"
                                            "повреждение" "Неясно, подойдёт ли"]))
-    (is (not (re-find #"<a\b|<img\b|img\.example|Фотоэтикетка|Длинный разбор|10340" table)))
+    (is (not (re-find #"<img\b|img\.example|Фотоэтикетка|Длинный разбор|10340" table)))
     (is (re-find #">Вариант</th><th[^>]*>Кратко</th><th[^>]*>Цена</th>" table))
-    (is (re-find #"Планшет &lt;A&gt; &amp; B</td><td[^>]*>Память: 128 ГБ</td>" table))
-    (is (= [["https://lalafo.kg/ad/1?a=1&amp;b=2" "6"] ["https://lalafo.kg/ad/2" "7"]]
-           (mapv rest (re-seq #"<a href=\"([^\"]+)\">№(\d+)</a>" actions))))
-    (is (not (re-find #"<img\b|img\.example|Фотоэтикетка|Длинный разбор|Проверить номер" actions)))
-    (is (str/includes? actions "<details><summary>Как отбирали</summary><p>30 ближе к запросу."))))
+    (is (re-find #"Планшет &lt;A&gt; &amp; B</a></td><td[^>]*>Память: 128 ГБ</td>" table))
+    (is (= [["6" "https://lalafo.kg/ad/1?a=1&amp;b=2" "Планшет &lt;A&gt; &amp; B"]
+            ["7" "https://lalafo.kg/ad/2" "Планшет B"]]
+           (mapv rest (re-seq #"<td[^>]*><b>(\d+)\.</b> <a href=\"([^\"]+)\">([^<]+)</a></td>" table))))
+    (is (not (re-find #"<a\b|Открыть|<img\b|Фотоэтикетка|Длинный разбор|Проверить номер" footer)))
+    (is (str/includes? footer "<details><summary>Как отбирали</summary><p>30 ближе к запросу."))
+    (is (str/starts-with? (r/render-card (first cards))
+                          "<a href=\"https://lalafo.kg/ad/1?a=1&amp;b=2\">Планшет &lt;A&gt; &amp; B</a>"))))
+
+(deftest group-header-distinguishes-size-from-global-numbers
+  (let [opts {:result-group :possible :pool-count 39 :group-start 20 :sort-mode :price-desc}
+        cards (mapv #(hash-map :result-index % :title "Швейная машина") (range 20 59))]
+    (is (str/starts-with? (r/render-results-rich cards opts)
+                          "<p><b>С оговорками: 39</b> · Цена ↓</p>"))
+    (is (str/starts-with? (r/render-results-rich (subvec cards 12) opts)
+                          "<p><b>С оговорками: 39</b> · № 32–58 · Цена ↓</p>"))
+    (is (str/starts-with? (r/render-results-rich [(peek cards)] opts)
+                          "<p><b>С оговорками: 39</b> · № 58 · Цена ↓</p>"))
+    (let [html (r/render-results-rich [{:title "Швейная машина"}]
+                                      {:result-group :direct :group-start 20 :pool-count 1})]
+      (is (str/starts-with? html "<p><b>Подходят под запрос: 1</b></p>"))
+      (is (str/includes? html "<b>20.</b> Швейная машина</td>")))))
 
 (deftest missing-values-are-not-invented
   (let [html (r/render-results-rich [{:price 1000 :currency nil :url "javascript:alert(1)"}
@@ -109,7 +126,7 @@
     (is (= 20 (count page)))
     (is (every? true? (map identical? page cards)))
     (is (= (mapv :url cards)
-           (mapv second (re-seq #"<a href=\"([^\"]+)\">№\d+</a>" (r/render-results-rich cards)))))))
+           (mapv second (re-seq #"<a href=\"([^\"]+)\">A\d+</a>" (r/render-results-rich cards)))))))
 
 (deftest full-pool-splits-only-at-a-physical-limit
   (let [cards (mapv (fn [i] {:result-index i :price 1000.50M :currency "KGS"
@@ -124,7 +141,7 @@
               html (r/render-results-rich page opts)]
           (is (pos? n))
           (is (= (mapv :result-index page)
-                 (mapv (comp parse-long second) (re-seq #">№(\d+)</a>" html))))
+                 (mapv (comp parse-long second) (re-seq #"<b>(\d+)\.</b> <a href=" html))))
           (is (= "сом" (first (price-column html))))
           (when (< n (count remaining))
             (is (thrown? clojure.lang.ExceptionInfo
@@ -163,24 +180,30 @@
 
 (deftest a-longer-prefix-can-introduce-a-caption-and-fit
   (let [prefix (str "M" (apply str (repeat 400 "A")) "1, 128 ГБ, ")
-        cards (mapv #(hash-map :title (str prefix %)) ["Белый" "Белый" "Синий"])
-        bytes (alength (.getBytes (r/render-results-rich cards) "UTF-8"))
-        opts {:prefix-html (apply str (repeat (- 32767 bytes) \x))}]
+        cards (mapv #(hash-map :title (str prefix %1) :url (str "https://lalafo.kg/ad/?a=&b=" %2))
+                    ["Белый" "Белый" "Синий"] [1 2 3])
+        group {:result-group :possible :pool-count 3 :group-start 20}
+        bytes (alength (.getBytes (r/render-results-rich cards group) "UTF-8"))
+        opts (assoc group :prefix-html (apply str (repeat (- 32767 bytes) \x)))]
     (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich (take 2 cards) opts)))
-    (is (= cards (r/result-page cards opts)))))
+    (is (= cards (r/result-page cards opts)))
+    (is (= 32767 (alength (.getBytes (r/render-results-rich cards opts) "UTF-8"))))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (r/render-results-rich cards (update opts :prefix-html str "x"))))))
 
 (deftest exact-subject-and-intact-differences
   (let [prefix "IPhone 13, Б/у, 128 ГБ"
         variants ["Белый, Чехол, 100 %" "Синий, 87 %" "Midnight, Чехол, 70 %"
                   "Синий, 87 %" "Midnight, В рассрочку, 88 %"]
-        cards (mapv #(hash-map :title (str prefix ", " %)
-                               :condition "used") variants)
+        cards (mapv #(hash-map :title (str prefix ", " %1)
+                               :condition "used" :url (str "https://lalafo.kg/ad/" %2)) variants (range))
         html (r/render-results-rich cards)]
     (is (= 1 (count (re-seq #"IPhone 13" html))))
     (is (= 1 (count (re-seq #"Б/у" html))))
     (is (str/includes? html (str "<caption>" prefix "</caption>")))
     (doseq [[i suffix] (map-indexed vector variants)]
-      (is (str/includes? html (str "<b>" (inc i) ".</b> " suffix)))))
+      (is (str/includes? html (str "<b>" (inc i) ".</b> <a href=\"https://lalafo.kg/ad/" i "\">"
+                                   suffix "</a></td>")))))
   (let [html (r/render-results-rich [{:title "Планшет, Apple, память 64 ГБ, Wi-Fi"
                                       :brand "Apple" :params {"Память" "64 ГБ"}}
                                      {:title "Планшет, Apple, память 32 ГБ, Wi-Fi"

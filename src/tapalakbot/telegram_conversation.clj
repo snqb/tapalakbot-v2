@@ -43,6 +43,30 @@
                        (str "⚠️ " label " (ссылка недоступна)")))))
     text))
 
+(defn- send-result-groups! [owner chat-id thread-id reply groups context]
+  (if (seq groups)
+    (try
+      (loop [[{:keys [cursor-id cards context]} & remaining] groups]
+        (let [result
+              (delivery/send-reply!
+               chat-id (assoc reply :cards cards :pool-count (count cards))
+               {:cursor-id cursor-id :context context :thread-id thread-id
+                :on-delivered
+                (fn [{:keys [message representation cards content]}]
+                  (result-store/bind-result-message! owner cursor-id
+                                                     (get message "message_id")
+                                                     representation cards content)
+                  (let [visible (result-store/confirmed-result-cards owner)]
+                    (result-store/cache-ads! owner visible)
+                    (core/remember-view! owner visible)))})]
+          (if (and (:complete? result) (seq remaining))
+            (recur remaining)
+            result)))
+      (finally
+        (doseq [{:keys [cursor-id]} groups]
+          (result-store/complete-result-delivery! owner cursor-id))))
+    (delivery/send-reply! chat-id reply {:context context :thread-id thread-id})))
+
 (defn handle-message!
   [{:keys [chat-id user-id text thread-id] :as message}]
   (let [user-uid (str "tg-" user-id)
@@ -96,17 +120,15 @@
                                            (select-keys message [:price-min :price-max])))
             query (or (:query result) text)
             sort-mode (or (:sort-mode result) result-order/default-mode)
-            pool (mapv #(assoc %2 :result-index (inc %1))
-                       (range) (result-order/order-cards
-                                (vec (or (seq (:pool result)) (:cards result) [])) sort-mode))
+            pool (result-order/order-cards
+                  (vec (or (seq (:pool result)) (:cards result) [])) sort-mode)
             context {:query query :cards pool :selection (:selection result)
                      :collection (:collection result) :sort-mode sort-mode
                      :cache-created-at (:cache-created-at result)
                      :alert-keyboard (when (= :ok (:search-status result))
                                        (tracking-ui/context-button session-id (:request result)))}
-            cursor (when (seq pool)
-                     (result-store/cache-result-pool! session-id query pool context))
-            keyboard (delivery/results-keyboard cursor context)
+            groups (result-store/cache-result-groups!
+                    session-id query (result-order/group-cards pool) context)
             reply {:mode (if (seq pool) :shortlist :no-results)
                    :intro (or (safe-agent-text (:text result) pool
                                                (get-in result [:request :advice :sources])) "")
@@ -115,22 +137,7 @@
                    :cta nil :assumptions []}]
         (when-let [mid (get @status-msg "message_id")]
           (try (tg/delete-message chat-id mid) (catch Exception _)))
-        (let [delivered (atom [])
-              result (try
-                       (delivery/send-reply!
-                        chat-id reply
-                        {:keyboard keyboard :thread-id thread-id
-                         :on-delivered
-                         (fn [{:keys [message representation cards]}]
-                           (when cursor
-                             (result-store/bind-result-message! session-id cursor
-                                                                (get message "message_id")
-                                                                representation cards)
-                             (swap! delivered into cards)
-                             (result-store/cache-ads! session-id @delivered)
-                             (core/remember-view! session-id @delivered)))})
-                       (finally
-                         (when cursor (result-store/complete-result-delivery! session-id cursor))))]
+        (let [result (send-result-groups! session-id chat-id thread-id reply groups context)]
           (when-not (:complete? result)
             (log/warn :result-delivery-incomplete :session-id session-id
                       :status (:status result))))
