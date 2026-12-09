@@ -1,6 +1,6 @@
 (ns tapalakbot.bot
   "Telegram bot for TapalakBot v2.
-  Agent-first architecture — clj-harness agent with tools handles intent + response.
+  A single LangGraph4j conversation agent handles intent and tool calls.
   Button-based tracking UI via inline keyboards.
   Persistent menu: [🔄 Новый диалог] [🔔 Отслеживание]"
   (:require [tapalakbot.core :as t]

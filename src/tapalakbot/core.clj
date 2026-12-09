@@ -1,8 +1,7 @@
 (ns tapalakbot.core
   "TapalakBot: conversation agent → full Lalafo search → source-bound JEV decisions."
   (:require [clj-harness.core :as h]
-            [clj-harness.infra :as infra]
-            [clj-harness.session.sqlite :as sess]
+            [tapalakbot.agent-turn :as turn]
             [tapalakbot.purchase-advice :as advice]
             [tapalakbot.purchase-tools :as purchase]
             [tapalakbot.advice-grounding :as grounding]
@@ -31,6 +30,8 @@
 Выбранный пользователем город можно сохранить; городские ID не придумывай.
 
 ПОИСК
+Если нужен список объявлений, даже без марки или бюджета, сразу вызови search. Он завершает ход и показывает весь отобранный список. Не добавляй характеристики товара, которых пользователь не называл.
+continue_after_search=true ставь только если пользователь просит ещё одно действие после поиска: сравнить, посоветовать, проверить фото или оформить подписку. Иначе оставь false. Это относится и к уточнению условий списка.
 Для реальных объявлений вызови search. user_want — полностью разрешённая потребность,
 включая ограничения и причины отказов, а queries — короткие названия товара, не описание всей задачи.
 Раскрывай сокращения в user_want: б/у — бывший в употреблении, не новый; сами ограничения не ослабляй.
@@ -41,8 +42,10 @@
 Передавай обе границы бюджета и city_id: null означает отсутствие ограничения.
 Если пользователь добавил или изменил бюджет, назначение, состояние либо другое условие отбора, вызови search с полной обновлённой задачей и new_request=false до нового выбора. Старый пул ещё не проверен по новым условиям; writer не видит цен и не может сам применить бюджет. Сортировка и вопросы о неизменённых карточках нового поиска не требуют.
 Один search уже собирает и проверяет объявления; не повторяй его ради обхода пустого результата или ошибки.
-Если пользователь не знает марку/модель и просит качественное, надёжное или разумный выбор, исследуй покупку даже для знакомого товара.
-Сначала research с полной задачей и new_request=true только в начале новой покупки; он уже создаёт текущую задачу.
+
+СОВЕТ ПО ЗАПРОСУ
+Этот раздел относится к явной просьбе помочь выбрать или сравнить. Отсутствие марки само по себе — не повод начинать исследование.
+Для исследования вызови research с полной задачей и new_request=true только в начале новой покупки; он уже создаёт текущую задачу.
 Затем purchase_strategy сохраняет направления, обоснования источниками, проверки и неизвестное. Следующий search использует new_request=false.
 Исследуй конкретные серии, документацию, ремонт и местную доступность обслуживания; рекламу и единичные отзывы не выдавай за статистику надёжности.
 В research.query пиши исследовательский вопрос о выборе, моделях и ремонтопригодности, не поисковое слово товара.
@@ -54,12 +57,12 @@
 В стратегии и рекомендациях evidence — список excerpt ID из research (например [\"r1e1\"]), не переписывай цитаты. Сервер сам прикрепит дословный фрагмент. Нет подтверждения — unknowns, а не факт.
 Вся стратегия, причины и проверки — по-русски; только буквальные цитаты сохраняют язык источника.
 Если первое исследование даёт только общие советы и рейтинги, уточни исследование инструкций/ремонта конкретных обнаруженных серий перед рекомендацией.
-Для запроса без марки исследование должно открыть направления моделей/серий, а не только повторить общие характеристики. Один из queries может проверять такое направление, базовый запрос остаётся.
+Если для совета нужны марки, ищи данные о моделях и сериях. Один из queries может проверять такое направление, базовый запрос остаётся.
 Не подставляй готовую марку в ответ без исследования. Критерии покупки сохраняй полными; среди queries оставляй базовое название товара.
 user_want содержит только требования пользователя; рекомендации исследования храни в стратегии, не превращай их в дополнительные фильтры JEV.
 
 ФОТО И РЕКОМЕНДАЦИИ
-Когда модель/исполнение/видимые особенности существенны, используй inspect_listings для исходных ID до окончательного выбора.
+При запросе на выбор, сравнение или проверку фото используй inspect_listings для исходных ID, если видимые особенности существенны.
 Смотри и кандидатов с бедным описанием: отсутствие названия марки не доказывает отсутствие подходящей модели на фото.
 Читай логотип/шильдик, отмечай видимые особенности и несоответствия фото описанию; не угадывай нечитабельную марку.
 Фото не подтверждает исправность двигателя, электроники, ресурс или поведение под нагрузкой; отделяй видимое от слов продавца и документации.
@@ -73,7 +76,7 @@ user_want содержит только требования пользоват�
 Хорошее основание: «Продавец заявляет X; это стоит проверить для вашей задачи Y, но Z неизвестно». X бери из source-context этой карточки; не копируй шаблон вместо фактов. Общий исследовательский вывод можно оставить в стратегии, он не обязан входить в каждую причину.
 В reason/checks не вставляй маркеры [[...]]: ссылки и цитаты карточки сервер добавит из evidence. Маркеры [[rN]] разрешены только в финальном тексте об исследовании.
  Не запускай зависимые шаги одновременно: сначала получи источники, затем сохрани стратегию, затем ищи и проверяй конкретные экземпляры.
- Для простого точного поиска исследование и фото не обязательны. Не повторяй уже сделанное исследование без нового вопроса.
+ Для простого поиска объявления проверяет JEV. Исследование, фото и советы нужны только по запросу о выборе или проверке.
 
 ОТКАЗЫ И ВЫБОР
 Если ТЕКУЩАЯ реплика явно отвергает номера или весь показанный список, сначала вызови reject_results.
@@ -136,10 +139,10 @@ reason — осторожная гипотеза «стоит проверить
 (defn- candidate-context
   "Bounded semantic-rank preview; the full source pool remains owned server-side.
    Seller facts are included only for IDs explicitly inspected in this turn."
-  [{:keys [cards candidates search-status error inspected]}]
+  [{:keys [cards candidates evaluated-ids search-status error inspected]}]
   (if (= :unavailable search-status)
     error
-    (let [accepted (set (map (comp str :id) cards))
+    (let [accepted (into {} (map (juxt :id identity)) cards)
           compact (fn [card]
                     {:id (str (:id card))
                      :title (conversation/discussion-title (:title card))
@@ -156,16 +159,32 @@ reason — осторожная гипотеза «стоит проверить
                             "Пустая принятая выборка не означает пустой рынок; не повторяй search автоматически.")
                 :accepted-total (count cards)
                 :accepted (mapv compact (take candidate-preview-limit
-                                              (result-order/order-cards cards :relevance)))
+                                              (result-order/advisor-order accepted evaluated-ids)))
                 :photo_candidates (->> candidates
-                                       (remove #(contains? accepted (str (:id %))))
+                                       (remove #(contains? accepted (:id %)))
                                        (filter :image) (take 24) (mapv compact))}
          (seq inspected) (assoc :inspected (mapv evidence-context inspected)))))))
 
+(defn- catalog-text [{:keys [search-status error cards]}]
+  (cond
+    (= :unavailable search-status) (or error "Не удалось проверить объявления. Попробуйте позже.")
+    (empty? cards) "Среди проверенных объявлений подходящих не нашлось."
+    :else (str "По описаниям отобрано объявлений: " (count cards) ".")))
+
 (defn- search-execute [args]
-  (let [query (or (when *researched-intent* @*researched-intent*) (get args "user_want"))
+  (let [continue? (true? (get args "continue_after_search"))
         new-request? (true? (get args "new_request"))
-        previous (when-not new-request? (conversation/current *current-session*))
+        active (conversation/current *current-session*)
+        previous (when-not new-request? active)
+        researched (some-> *researched-intent* deref)
+        ;; An opening catalog request is already the specification. A short
+        ;; answer to a clarification needs the agent's resolved conversation.
+        standalone? (and (not continue?) *current-message*
+                         (or (and active new-request?)
+                             (and (not active)
+                                  (not-any? #(= "user" (get % "role"))
+                                            (get (some-> *current-session* deref) "messages")))))
+        query (or researched (when standalone? *current-message*) (get args "user_want"))
         city-id (if (contains? args "city_id")
                   (get args "city_id")
                   (or *user-city-id* (:city-id previous)))
@@ -190,7 +209,9 @@ reason — осторожная гипотеза «стоит проверить
         (when *captured-cards* (reset! *captured-cards* (:cards result)))
         (when *captured-stats* (reset! *captured-stats* (:stats result)))
         (when *captured-search* (reset! *captured-search* result))
-        (candidate-context result)))))
+        (if continue?
+          (candidate-context result)
+          {:return-direct? true :content (catalog-text result) :structured {:delivery :catalog}})))))
 
 (defn- reject-execute [args]
   (let [quote (get args "quote")]
@@ -259,10 +280,7 @@ reason — осторожная гипотеза «стоит проверить
            (let [selected (when (and (seq cards) (current-selection))
                             (update-selection! (search/reselect-cards (current-selection) cards)))
                  context (json/parse-string
-                          (candidate-context {:cards (or (:cards selected) [])
-                                              :candidates (or (:candidates selected) [])
-                                              :search-status :ok
-                                              :inspected originals})
+                          (candidate-context (assoc selected :inspected originals))
                           true)]
              {:status :ok :photos results :accepted context
               :notice (str "Наблюдения по фото — не осмотр и не подтверждение исправности. "
@@ -311,13 +329,14 @@ reason — осторожная гипотеза «стоит проверить
     :schema purchase/recommendation-schema
     :execute recommend-execute}
    {:name "search"
-    :description "Search real Lalafo listings once. Resolve the full buying request and feedback in user_want; queries are up to 3 short product names, with at least one broad product/model phrase. Explicit null bounds/city clear those constraints. new_request is true only for an explicitly different buying task."
+    :description "Find listings and finish with the complete checked catalog. Supply up to 3 product names in queries and only the user's actual requirements in user_want. Do not infer features, brands, price or city. Explicit null bounds/city clear those constraints. new_request denotes a new buying task. Set continue_after_search=true ONLY for a requested comparison, photo inspection, recommendation or other action after searching."
     :schema [:map
              [:user_want :string]
              [:queries [:vector :string]]
              [:price_min [:maybe :int]]
              [:price_max [:maybe :int]]
              [:city_id [:maybe :int]]
+             [:continue_after_search {:optional true} :boolean]
              [:new_request :boolean]]
     :execute search-execute}
    {:name "reject_results"
@@ -347,19 +366,7 @@ reason — осторожная гипотеза «стоит проверить
        (or (agent-tracking/context-text (tracking-owner)) "")))
 
 (def tapalakbot
-  (delay
-    (h/create-bot
-     {:name "tapalakbot" :prompt system-prompt :tools tools
-      :model :gemini-3.5-flash :provider :openrouter
-      :max-turns (infra/cfg :agent :max-turns)
-      :nudges {:max-step-blocks 2 :recover-tool-errors? true}
-      :pre-hook pre-hook
-      :persistence (let [path (or (System/getenv "SESSION_DB_PATH")
-                                  "data/tapalakbot-sessions.db")
-                         parent (.getParentFile (java.io.File. path))]
-                     (when parent (.mkdirs parent))
-                     (sess/create path))
-      :effects? true})))
+  (delay (turn/session-store)))
 
 (declare ask-stream)
 
@@ -387,51 +394,51 @@ reason — осторожная гипотеза «стоит проверить
                           *budget-override* (when (or (contains? opts :price-min)
                                                      (contains? opts :price-max))
                                              (select-keys opts [:price-min :price-max]))]
-                  (h/handle-message-stream! (dissoc @tapalakbot :on-save) user-id text
-                                             (fn [_])
-                                             :status-cb status-cb))
+                  (turn/respond! session user-id text
+                                 (str system-prompt "\n\n" (pre-hook user-id text session))
+                                 tools status-cb (or (:trace-id opts) (str (random-uuid)))))
          selected @search-result
-         content (if (map? result) (:content result) (or result ""))
-         unavailable? (or (= :unavailable (:search-status selected))
+         catalog? (= [{:delivery :catalog}] (:tool-outputs result))
+         content (:content result)
+         unavailable? (or (= :unavailable (:turn-status result))
+                          (= :unavailable (:search-status selected))
                           (and (nil? selected) (str/blank? content)))
          search-status (if unavailable? :unavailable (:search-status selected))
          agent-text (cond
                       unavailable? (or (:error selected)
                                        "Не удалось обработать запрос. Поиск не завершён. Попробуйте позже.")
+                      catalog? content
                       (str/blank? content) "Проверка объявлений завершена."
                       :else (advice/cite-text session content))
-         sources (:sources (advice/current session))
+         sources (when-not catalog? (:sources (advice/current session)))
          cached (when-not selected
                   (result-store/cached-search user-id (:task-id (conversation/current session))))
          context-pool (or (seq @cards) (:cards cached))
-         accepted-ids (set (map :id context-pool))
+         accepted-ids (when-not catalog? (set (map :id context-pool)))
          photo-candidates (concat (filter :visual-evidence (:candidates (or selected cached)))
                                   (vals @inspected))
-         context-cards (into (vec context-pool)
-                             (remove #(contains? accepted-ids (:id %)))
-                             (vals (into {} (map (juxt :id identity)) photo-candidates)))
-         checked (when (and (not unavailable?)
+         context-cards (when-not catalog?
+                         (into (vec context-pool)
+                               (remove #(contains? accepted-ids (:id %)))
+                               (vals (into {} (map (juxt :id identity)) photo-candidates))))
+         checked (when (and (not catalog?) (not unavailable?)
                             (or (seq sources) (some? @inspected)
                                 (some #(or (:recommendation %) (:visual-evidence %)) context-cards)))
                    (grounding/check sources context-cards agent-text))
          agent-text (or (:text checked) agent-text)
-         pool (if (seq @cards)
-                (filterv #(contains? accepted-ids (:id %)) (or (:cards checked) @cards))
-                [])
-         selected (when selected (assoc selected :cards pool))]
-     (when checked
-       (swap! session update "messages"
-              (fn [messages]
-                (let [messages (vec messages) index (dec (count messages))]
-                  (if (and (<= 0 index) (= "assistant" (get (peek messages) "role")))
-                    (assoc-in messages [index "content"] agent-text) messages)))))
-     (when (seq pool) (result-store/clear-numbered-ads! user-id))
+         pool (cond
+                unavailable? []
+                (and checked (seq @cards)) (filterv #(contains? accepted-ids (:id %)) (:cards checked))
+                :else @cards)
+         cached-selection (when selected
+                            (if unavailable? selected (assoc selected :cards pool)))]
+     (turn/remember-reply! session text agent-text)
      (when selected
-       (result-store/cache-search! user-id (:task-id (conversation/current session)) selected))
-     (when (seq pool)
+       (result-store/clear-numbered-ads! user-id)
+       (result-store/cache-search! user-id (:task-id (conversation/current session)) cached-selection)
        (conversation/remember-view! session []))
      (when-let [save (:on-save @tapalakbot)] (save user-id session))
-     (when stream-cb (stream-cb agent-text))
+     (when (and stream-cb (not catalog?)) (stream-cb agent-text))
      (log/info :ask-stream-done :text-len (count agent-text)
                :candidates (count pool) :cards (count pool)
                :search-status search-status)

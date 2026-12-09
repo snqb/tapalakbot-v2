@@ -1,5 +1,5 @@
 (ns tapalakbot.core-test
-  (:require [clj-harness.core :as harness]
+  (:require [tapalakbot.agent-graph :as graph]
             [cheshire.core :as json]
             [tapalakbot.conversation :as conversation]
             [clojure.string :as str]
@@ -13,20 +13,21 @@
               :price 12345
               :url "https://lalafo.kg/bishkek/ads/id-a"
               :decision {:reasons ["Подходит для ходьбы"]}}
-        result {:query "дорожка" :cards [card] :search-status :ok
+        result {:query "дорожка" :cards [card] :evaluated-ids ["a"] :search-status :ok
                 :selection {:input-count 1 :accepted-count 1}}]
     (with-redefs [search/search (fn [& _] result)]
       (binding [core/*captured-cards* (atom [])
                 core/*captured-query* (atom nil)
                 core/*captured-search* (atom nil)]
         (let [context ((:execute (some #(when (= "search" (:name %)) %) core/tools))
-                       {"user_want" "дорожка"})]
+                       {"user_want" "дорожка" "continue_after_search" true})]
+          (is (str/includes? context (:title card)))
           (is (not (str/includes? context "12345")))
           (is (not (str/includes? context (:url card))))
           (is (= [card] @core/*captured-cards*)))))))
 
 (deftest failed-search-overrides-an-invented-successful-summary
-  (with-redefs [harness/handle-message-stream!
+  (with-redefs [graph/run!
                 (fn [& _]
                   (reset! core/*captured-search*
                           {:search-status :unavailable :error "Проверка недоступна"})
@@ -54,7 +55,7 @@
     (is (= messages (get @session "messages")))))
 
 (deftest empty-provider-answer-is-unavailable-not-an-empty-market
-  (with-redefs [harness/handle-message-stream! (constantly "")]
+  (with-redefs [graph/run! (constantly {:content ""})]
     (let [result (core/ask-stream "test-provider-outage" "телефон" nil)]
       (is (= :unavailable (:search-status result)))
       (is (nil? (:selection result)))
@@ -68,7 +69,7 @@
     (with-redefs [core/tapalakbot (delay bot)
                   store/ad-cache (atom {user-id {:created-at (System/currentTimeMillis)
                                                  :cards {1 {:id "old"}}}})
-                  harness/handle-message-stream!
+                  graph/run!
                   (fn [& _]
                     (reset! core/*captured-cards* cards)
                     (reset! core/*captured-search* {:cards cards :search-status :ok})

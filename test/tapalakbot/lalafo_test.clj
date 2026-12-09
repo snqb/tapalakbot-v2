@@ -93,6 +93,7 @@
                                                      "max_pages" 3})))]
     (is (= [["q" 1] ["q" 2]] @calls))
     (is (= 2 (get-in result ["stats" "pages"])))
+    (is (true? (get result "truncated")))
     (is (= ["same"] (mapv #(get % "id") (get result "items"))))))
 
 (deftest partial-failure-is-reported
@@ -140,3 +141,26 @@
   (let [result (parsed-search {["q" 1] (page-result [(item "one")] :has-more? true)}
                               {"queries" ["q"] "max_pages" 1})]
     (is (true? (get result "truncated")))))
+
+(deftest overlapping-keywords-have-independent-following-pages
+  (let [result (parsed-search {["a" 1] (page-result [(item 1)] :has-more? true)
+                               ["b" 1] (page-result [(item "1")] :has-more? true)
+                               ["a" 2] (page-result [(item "a2") (item "a3")])
+                               ["b" 2] (page-result [(item "b2") (item "b3")])}
+                              {"queries" ["a" "b"]})]
+    (is (= [1 "a2" "b2" "a3" "b3"] (mapv #(get % "id") (get result "items"))))
+    (is (= 4 (get-in result ["stats" "pages"])))
+    (is (false? (get result "truncated")))))
+
+(deftest first-valid-source-owns-price-before-eligibility-and-cap
+  (let [result (parsed-search {["a" 1] (page-result [(item "bad" :url "about:blank")
+                                                     (item "high" :price 500)
+                                                     (item "good")])
+                               ["b" 1] (page-result [(item "bad" :description "valid copy")
+                                                     (item "high" :price 20)
+                                                     (item "good")])}
+                              {"queries" ["a" "b"] "price_max" 100 "candidate_limit" 2})]
+    (is (= ["bad" "good"] (mapv #(get % "id") (get result "items"))))
+    (is (= "valid copy" (get-in result ["items" 0 "desc"])))
+    (is (false? (get result "truncated")))
+    (is (= 3 (get-in result ["stats" "raw"])))))

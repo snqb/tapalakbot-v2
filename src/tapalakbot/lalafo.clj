@@ -140,6 +140,31 @@
               (recur (inc page) new-seen items' pages'))))))))
 
 
+(defn collect
+  "Return native candidates and scan counters. The provider receives only its
+   search terms and location/category; local bounds never become HTTP filters."
+  [queries {:keys [price-min price-max budget-currency candidate] :as opts}]
+  (let [client (build-client)
+        project (or candidate identity)
+        qualify (if (or price-min price-max)
+                  (fn [row]
+                    (when (collection/within-budget? row price-min price-max budget-currency)
+                      (project row)))
+                  project)
+        {:keys [items raw pages succeeded-queries failed-queries truncated]}
+        (collection/collect-candidates
+         queries (assoc opts :candidate qualify)
+         (fn [{:keys [query category-id city-id page per-page]}]
+           (search-page client query :category-id category-id :city-id city-id
+                        :page page :per-page per-page)))]
+    (when (and (seq queries) (zero? succeeded-queries))
+      (throw (ex-info "All Lalafo queries failed"
+                      {:type :lalafo-fetch-failed :failed-queries failed-queries
+                       :queries (count queries)})))
+    {:items items
+     :stats {:raw raw :filtered (count items) :pages pages :queries (count queries)
+             :truncated truncated :failed-queries failed-queries}}))
+
 (defn search
   "Search up to six query variants and return JSON with up to 200 full listings."
   [args]
@@ -160,39 +185,10 @@
               :budget-currency (or (get args "price_currency")
                                    (get args "currency")
                                    "KGS")}
-        client (build-client)
-        result (collection/collect-candidates
-                qs
-                opts
-                (fn [{:keys [query category-id price-min price-max city-id page per-page]}]
-                  (search-page client query
-                               :category-id category-id
-                               :price-min price-min
-                               :price-max price-max
-                               :city-id city-id
-                               :page page
-                               :per-page per-page)))]
-    (when (and (zero? (:succeeded-queries result))
-               (pos? (count qs)))
-      (throw (ex-info "All Lalafo queries failed"
-                      {:type :lalafo-fetch-failed
-                       :failed-queries (:failed-queries result)
-                       :queries (count qs)})))
-    (let [filtered (filterv #(collection/within-budget?
-                              % (:price-min opts) (:price-max opts)
-                              (:budget-currency opts))
-                            (:items result))
-          stats {:raw (:raw result)
-                 :filtered (count filtered)
-                 :pages (:pages result)
-                 :queries (count qs)
-                 :truncated (boolean (:truncated result))
-                 :failed-queries (:failed-queries result)}]
-      (json/generate-string {:found (count filtered)
-                             :truncated (:truncated stats)
-                             :items filtered
-                             :stats stats}
-                            {:pretty true}))))
+        {:keys [items stats]} (collect qs opts)]
+    (json/generate-string {:found (count items) :truncated (:truncated stats)
+                           :items items :stats stats}
+                          {:pretty true})))
 
 ;; ══════════════════════════ CATEGORIES ══════════════════════════
 

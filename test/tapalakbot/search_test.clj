@@ -4,6 +4,9 @@
             [tapalakbot.jev :as jev]
             [tapalakbot.search :as search]))
 
+(defn- feed [rows]
+  (constantly {"items" (mapv #(merge {"url" (str "/item/" (get % "id"))} %) rows)}))
+
 (deftest card-retains-source-characteristics-without-changing-authoritative-fields
   (let [params [{"name" "Объём" "value" {"value" "2.0" "unit" "л"}}]
         source {"id" 42 "title" "Автомобиль" "desc" "Пробег: 100 км"
@@ -21,12 +24,9 @@
 (deftest selection-sees-full-description-without-title-token-loss
   (let [description (str (apply str (repeat 120 "Описание. "))
                          "Компактная дорожка для ходьбы под столом.")]
-    (with-redefs [lalafo/search
-                  (fn [_]
-                    {"items" [{"id" "a" "title" "Bodyline"
-                               "price" 10000 "currency" "KGS"
-                               "desc" description
-                               "url" "https://lalafo.kg/bishkek/ads/id-a"}]})
+    (with-redefs [lalafo/get-json
+                  (feed [{"id" "a" "title" "Bodyline" "price" 10000 "currency" "KGS"
+                          "desc" description "url" "https://lalafo.kg/bishkek/ads/id-a"}])
                   jev/select-cards
                   (fn [query cards _]
                     (is (= "дорожка для ходьбы до 15000" query))
@@ -38,14 +38,13 @@
         (is (= 10000 (get-in result [:stats :avg])))))))
 
 (deftest budget-checks-source-currency-before-semantic-selection
-  (with-redefs [lalafo/search
-                (fn [_]
-                  {"items" [{"id" "kgs" "title" "Телефон" "price" 15000 "currency" "KGS"}
-                             {"id" "usd" "title" "Телефон" "price" 200 "currency" "USD"}
-                             {"id" "high" "title" "Телефон" "price" 25000 "currency" "KGS"}
-                             {"id" "unknown" "title" "Телефон" "price" nil "currency" "KGS"}
-                             {"id" "unknown-currency" "title" "Телефон" "price" 15000 "currency" nil}
-                             {"id" "missing-currency" "title" "Телефон" "price" 15000}]})
+  (with-redefs [lalafo/get-json
+                (feed [{"id" "kgs" "title" "Телефон" "price" 15000 "currency" "KGS"}
+                       {"id" "usd" "title" "Телефон" "price" 200 "currency" "USD"}
+                       {"id" "high" "title" "Телефон" "price" 25000 "currency" "KGS"}
+                       {"id" "unknown" "title" "Телефон" "price" nil "currency" "KGS"}
+                       {"id" "unknown-currency" "title" "Телефон" "price" 15000 "currency" nil}
+                       {"id" "missing-currency" "title" "Телефон" "price" 15000}])
                 jev/select-cards
                 (fn [_ cards _]
                   (is (= ["kgs"] (mapv :id cards)))
@@ -53,9 +52,9 @@
     (is (= ["kgs"] (mapv :id (:cards (search/search "телефон до 20000")))))))
 
 (deftest missing-price-and-image-are-not-semantic-exclusions
-  (with-redefs [lalafo/search
-                (fn [_] {"items" [{"id" "a" "title" "Пианино" "price" nil
-                                   "currency" "KGS" "desc" "Отдам пианино"}]})
+  (with-redefs [lalafo/get-json
+                (feed [{"id" "a" "title" "Пианино" "price" nil
+                        "currency" "KGS" "desc" "Отдам пианино"}])
                 jev/select-cards
                 (fn [_ cards _] {:cards cards :selection {:accepted-count 1}})]
     (let [card (first (:cards (search/search "пианино")))]
@@ -64,8 +63,7 @@
       (is (nil? (:image card))))))
 
 (deftest unavailable-selector-is-not-an-empty-market
-  (with-redefs [lalafo/search
-                (fn [_] {"items" [{"id" "a" "title" "Товар"}]})
+  (with-redefs [lalafo/get-json (feed [{"id" "a" "title" "Товар"}])
                 jev/select-cards
                 (fn [& _] (throw (ex-info "Unavailable" {:type :selection-unavailable})))]
     (let [result (search/search "товар")]
@@ -73,8 +71,7 @@
       (is (empty? (:cards result))))))
 
 (deftest empty-valid-selection-stays-empty
-  (with-redefs [lalafo/search
-                (fn [_] {"items" [{"id" "a" "title" "Чехол" "price" 500}]})
+  (with-redefs [lalafo/get-json (feed [{"id" "a" "title" "Чехол" "price" 500}])
                 jev/select-cards
                 (fn [& _] {:cards [] :selection {:input-count 1 :accepted-count 0
                                                  :rejected-count 1}})]
@@ -92,10 +89,9 @@
 
 (deftest explicit-replacement-budget-removes-old-minimum-and-maximum
   (let [seen-query (atom nil)]
-    (with-redefs [lalafo/search
-                  (fn [_]
-                    {"items" [{"id" "low" "title" "Телефон" "price" 5000 "currency" "KGS"}
-                               {"id" "high" "title" "Телефон" "price" 40000 "currency" "KGS"}]})
+    (with-redefs [lalafo/get-json
+                  (feed [{"id" "low" "title" "Телефон" "price" 5000 "currency" "KGS"}
+                         {"id" "high" "title" "Телефон" "price" 40000 "currency" "KGS"}])
                   jev/select-cards
                   (fn [query cards _]
                     (reset! seen-query query)
@@ -109,9 +105,9 @@
 
 (deftest explicit-rejected-ids-never-reenter-semantic-selection
   (let [seen (atom nil)]
-    (with-redefs [lalafo/search
-                  (fn [_] {"items" [{"id" 101 "title" "Отвергнутый" "price" 1000 "currency" "KGS"}
-                                    {"id" 102 "title" "Другой" "price" 2000 "currency" "KGS"}]})
+    (with-redefs [lalafo/get-json
+                  (feed [{"id" 101 "title" "Отвергнутый" "price" 1000 "currency" "KGS"}
+                         {"id" 102 "title" "Другой" "price" 2000 "currency" "KGS"}])
                   jev/select-cards
                   (fn [_ cards _]
                     (reset! seen cards)
@@ -120,3 +116,35 @@
         (is (= [102] (mapv :id @seen)))
         (is (= [102] (mapv :id (:cards result))))
         (is (= 2000 (:price (first (:cards result)))))))))
+
+(deftest seen-front-page-does-not-conceal-an-affordable-new-listing
+  (let [old (mapv #(hash-map "id" % "url" (str "/item/" %)) (range 200))
+        later {"id" 300 "title" "Ноутбук" "url" "/item/300" "price" 100 "currency" "USD"
+               "price_kgs" 9000 "description" "Цена в долларах, эквивалент указан площадкой."}
+        calls (atom [])]
+    (with-redefs [lalafo/get-json
+                  (fn [_ _ params]
+                    (swap! calls conj params)
+                    (case (:page params)
+                      1 {"items" old "_meta" {"hasMore" true}}
+                      2 {"items" [(dissoc (assoc later "id" 299) "price_kgs") later]}))
+                  jev/select-cards (fn [_ cards _] {:cards cards})]
+      (let [r (search/search "ноутбук до 10000" {:excluded-ids (map str (range 200))})]
+        (is (= [1 2] (mapv :page @calls)))
+        (is (not-any? #(some % [:price_min :price_max]) @calls))
+        (is (= :ok (:search-status r)))
+        (is (= [300] (:evaluated-ids r)))
+        (is (= [100 "USD" 9000 (get later "description") "https://lalafo.kg/item/300"]
+               ((juxt :price :currency :price-kgs :desc :url) (first (:cards r)))))
+        (is (= 202 (get-in r [:collection :raw])))))))
+
+(deftest missing-second-page-is-not-a-successful-empty-market
+  (with-redefs [lalafo/get-json (fn [_ _ {:keys [page]}]
+                                 (when (= 1 page)
+                                   {"items" [{"id" 1 "url" "/item/1"}] "_meta" {"hasMore" true}}))
+                jev/select-cards (fn [_ cards _] {:cards cards})]
+    (is (= :unavailable (:search-status (search/search "ноутбук" {:excluded-ids ["1"]}))))
+    (let [partial (search/search "ноутбук")]
+      (is (= :ok (:search-status partial)))
+      (is (= [1] (:evaluated-ids partial)))
+      (is (= 1 (get-in partial [:collection :failed-queries]))))))

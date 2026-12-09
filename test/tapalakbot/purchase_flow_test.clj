@@ -186,8 +186,35 @@
     (binding [core/*current-session* (atom {}) core/*captured-search* captured]
       (with-redefs [search/search (fn [& _] result)]
         (let [preview (execute "search" {"user_want" "качественная дорожка для ходьбы"
+                                         "continue_after_search" true
                                          "queries" ["беговая дорожка"] "new_request" true})]
           (is (= ["suitable" "cheap-defective"] (mapv :id (:accepted preview))))
           (is (= ["cheap-defective" "suitable"] (mapv :id (:cards @captured))))
           (is (not-any? #(or (contains? % :price) (contains? % :url))
                         (:accepted preview))))))))
+
+(deftest advisor-cutoff-is-independent-of-prices-before-and-after-inspection
+  (let [ids (mapv str (range 42))
+        expected (subvec ids 0 40)
+        args {"user_want" "тренажер" "continue_after_search" true}]
+    (doseq [price-fn [inc #(- 100 %) #(when (odd? %) %) (constantly nil)]]
+      (let [candidates (mapv (fn [i id] (assoc card :id id :price (price-fn i))) (range) ids)
+            marked #(assoc % :rank-score 75 :decision {:fit :direct})
+            result (assoc search-result :candidates candidates :evaluated-ids ids
+                          :cards (mapv marked candidates))
+            captured (atom nil)]
+        (binding [core/*current-session* (atom {}) core/*captured-search* captured
+                  core/*captured-cards* (atom []) core/*captured-stats* (atom nil)
+                  core/*captured-query* (atom nil)]
+          (with-redefs [search/search (constantly result)
+                        vision/inspect-card (fn [c _] (assoc evidence :listing-id (:id c)))
+                        jev/select-cards (fn [_ rows _] {:cards (mapv marked rows)})]
+            (let [preview (execute "search" args)
+                  display-ids (mapv :id (:cards @captured))
+                  inspected (execute "inspect_listings" {"listing_ids" ["0"] "focus" "марка"})]
+              (is (= expected (mapv :id (:accepted preview))))
+              (is (= expected (mapv :id (get-in inspected [:accepted :accepted]))))
+              (is (= 42 (:accepted-total preview) (get-in inspected [:accepted :accepted-total])))
+              (is (= (mapv :id (sort-by #(or (:price %) Long/MAX_VALUE) candidates))
+                     display-ids)
+                  "The price view follows the actual prices"))))))))

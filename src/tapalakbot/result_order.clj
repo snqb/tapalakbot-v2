@@ -32,27 +32,30 @@
        (or (= fit :possible) (= fit "possible")) 1
        :else 2)))
 
+(defn advisor-order
+  "Rank accepted cards by fit and score. Stable ties follow selector input order,
+   including after photo re-selection; neither price nor its availability is evidence."
+  [accepted-by-id evaluated-ids]
+  (sort-by (juxt fit-rank #(- (or (:rank-score %) 0)))
+           (keep accepted-by-id evaluated-ids)))
+
+(defn- display-key [mode card]
+  (let [fit (fit-rank card)]
+    (case mode
+      :recommended [(get-in card [:recommendation :position] Long/MAX_VALUE)
+                    fit (- (or (:rank-score card) 0))]
+      :relevance [fit (- (or (:rank-score card) 0)) (nil? (search/card-price-kgs card))]
+      (let [p (search/card-price-kgs card)]
+        [fit (nil? p) (if (and p (= mode :price-desc)) (- p) (or p 0))]))))
+
 (defn order-cards
   "Return a stable full-pool view without changing source-owned card fields.
-   Direct matches precede possible matches in every mode. Price modes place
-   amounts without an authoritative KGS comparison last; relevance uses the
-   existing JEV score. Equal keys retain the input order."
+   Recommended order uses explicit positions first. Other modes group by fit.
+   Price modes place unknown KGS amounts last. Equal keys retain input order."
   [cards mode]
-  (let [mode (if (contains? supported-modes mode) mode default-mode)]
-    (->> (vec cards)
-         (map-indexed vector)
-         (sort-by (fn [[index card]]
-                    (let [p (search/card-price-kgs card)
-                          price-key (if (number? p) p 0)
-                          known? (if (number? p) 0 1)
-                          rank (or (:rank-score card) 0)
-                          mode-key (case mode
-                                     :recommended [(get-in card [:recommendation :position] Long/MAX_VALUE)
-                                                   (fit-rank card) (- rank)]
-                                     :relevance [(- rank) known?]
-                                     :price-desc [known? (- price-key)]
-                                     [known? price-key])]
-                      (if (= mode :recommended)
-                        (conj mode-key index)
-                        (into [(fit-rank card)] (conj mode-key index))))))
-         (mapv second))))
+  (if (next cards)
+    (->> cards
+         (map (fn [card] [(display-key mode card) card]))
+         (sort-by first)
+         (mapv second))
+    (vec cards)))

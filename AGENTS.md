@@ -2,9 +2,9 @@
 # tapalakbot-v2
 
 - **Agent-first architecture** — one configured conversation agent decides intent and calls tools. Tools return structured data; cards render deterministically. The answer generator never receives listing price fields or action URLs; user-supplied budget bounds are allowed.
-- **Streaming is the agent path** — `telegram_conversation.clj` calls `core/ask-stream`, then clj-harness `handle-message-stream!` and `stream/stream-agent`. Status phases remain live; generated prose is withheld until advisor grounding finishes. This bypasses synchronous middleware; observability hooks belong in `observe/record!` + mulog, not middleware alone.
+- **Conversation runtime** — `core/ask-stream` uses LangGraph4j (`agent_graph.clj`) for model/tool transitions and `agent_model.clj` for OpenRouter SSE. A single completed catalog search ends the graph: no writer, photo request, generated explanation or second conversation-model call. Explicit advice, comparisons and compound requests can continue. Live statuses are separate from checked user-visible text.
 - **Configured models** — the conversation agent and generative helpers use `:gemini-3.5-flash` through OpenRouter; semantic listing selection uses typed `typesafe/jev-1.13` requests, not a second generative relevance filter. Both are configured in `resources/config.edn`. Russian VPS egress requires a working authenticated gateway.
-- **clj-harness** — keep semantic intent in the primary agent. The pre-hook only adds durable context, locations and owned subscriptions; never clear history with a keyword/regex intent classifier.
+- **Intent ownership** — the primary agent decides which tools to call; there is no second intent classifier. On a fresh catalog request, use the user's actual message for selection, not a model-authored expansion. Follow-ups resolve the product and constraints from the conversation. Legacy clj-harness still supplies Telegram, snapshot storage and shared utilities, not the conversation loop.
 - **Observability** — mulog structured events + observe ring buffer. Every LLM call emits `:llm-call` with model/latency/tokens. Every turn emits `::agent.turn.start/end`. Trace IDs correlate full request trajectories. See Observability section.
 - **Simulation** — `clojure -M:simulation` runs 20 realistic queries through the real pipeline, capturing every event (LLM calls, tool calls, draft chunks, status phases) to JSONL. See Simulation section.
 - **Monitor in same JVM** — `server.clj` starts the monitor on its own thread and immediately continues to Telegram transport startup; never wait for the initial market scan. Notifications use the same compact result renderer.
@@ -25,18 +25,18 @@
 - **Cached result ordering** — default to ascending authoritative KGS price within each fit group. Price-desc and JEV relevance reorder that group's complete cached pool without a new search or LLM call. Unknown comparable prices sort last. Sorting resets the group's page and back history, preserving its globally unique number range and original cache expiry. Numeric drill-down follows the union of currently confirmed visible rows across both groups, never hidden pages or an uncertain proposed order.
 - **Advisor view is not the price view** — the writer receives up to 40 candidates in JEV relevance order, including fit/condition/risk/rank metadata and the full accepted count; all source cards remain cached for human price views and owned inspection. Price-blind generation must not inherit a cheap-first candidate order. Rank is semantic fit/evidence, not a quality guarantee.
 - **Ordinary use versus repair** — an explicitly broken essential function is incompatible with ordinary requested use; cosmetic wear alone is not. Repair/parts requests may admit the same broken item. Never blanket-filter the `damaged` condition.
-- **Configured workflow budget** — `core.clj` reads `:agent :max-turns` from config (9). The pinned harness reserves two slots before forcing a final answer, leaving seven executable tool steps for research, strategy, search, inspection and bounded proposal correction. This does not add HTTP retries or longer timeouts.
+- **Workflow budget** — `:agent :tool-rounds` permits seven tool rounds; one final model call without tools is allowed if they are exhausted. Finishing a catalog does not consume that final call.
 - **Unambiguous result controls** — each fit group has one independently bound message and cursor. Next/back edit that same message; back restores the exact previous range. “Порядок” reveals sort modes without changing content, numbering or page history. Sorting edits only its own group. Commit after confirmed delivery; failed edits retain the prior view, ambiguous edits recover from the owned proposed cursor without duplicate sends. Keyboard-only uncertainty preserves unchanged numbered rows; content uncertainty excludes only that group until reconciled. Stop initial group delivery on an unconfirmed send without replay. The compact bell opens alert settings, including after a successful empty search. Do not restore price-threshold buttons or a separate follow-search prompt.
 
 ## Architecture
 
 ```
 Telegram update → clj-harness parser → bot.clj bounded per-conversation dispatcher
-    → telegram_conversation.clj → core/ask-stream → clj-harness streaming loop
+    → telegram_conversation.clj → core/ask-stream → LangGraph4j model/tool graph
     → primary agent sees conversation, durable goal and owned subscriptions
     → tools: research, purchase_strategy, search, inspect_listings, recommend_results, reject_results, tracking
     → search.clj → Lalafo collection → source-safe budgets/exclusions → typed JEV
-    → photo evidence → typed re-selection → primary-agent proposal → typed grounding
+    → list: end graph; advice: continue to requested evidence and typed grounding
     ↓
 telegram_conversation.clj → result_delivery.clj + render.clj → source-owned cards
     ↓
@@ -44,7 +44,7 @@ Telegram: compact text-only table with controls, or checked conversational text
 ```
 
 **Three layers:**
-1. **Agent** (clj-harness): LLM decides intent, calls tools, generates text. `wrap-tools` middleware for tool calling loop.
+1. **Agent** (LangGraph4j): the model requests tools over SSE. Only an actual server tool result can end the turn with catalog delivery. A terminal-looking string from a model or listing is just text.
 2. **Search + selection**: `lalafo_collection.clj` normalizes and round-robins source candidates; `search.clj` owns numeric constraints and currency-safe statistics; `jev.clj` evaluates semantic fit/condition/evidence/risk, validates complete responses and annotates exact owned cards. No lexical prefilter or statistical price-outlier removal.
 3. **Transport + state**: `bot.clj` owns dispatch and commands; `telegram_conversation.clj` owns streamed turns and `tracking_ui.clj` owns subscription controls. `result_delivery.clj` owns result delivery/refinements; `bot_state.clj` and `result_store.clj` own expiring conversation-scoped state and atomic pagination.
 
@@ -58,22 +58,15 @@ Telegram: compact text-only table with controls, or checked conversational text
 - Direct Java `HttpClient`; no subprocess, browser cookie, proxy credential, or RiskBypass dependency
 - Main search passes `:city-id nil` to include all regions; never replace an explicit nil with the old Bishkek default.
 - Provider numeric price filters are deliberately omitted: mixed-currency semantics are unverified. Local budget checks require an explicitly known KGS amount or authoritative source KGS equivalent. Missing currency is not KGS.
-- JEV batches contain at most 20 cards and a conservative 30k-character request estimate, with three workers and a 30s request timeout. Descriptions are not truncated; an oversized individual listing fails explicitly.
+- The 200-card limit counts eligible unique listings, not the first 200 raw IDs. Skip owned exclusions and apply local budgets before filling a slot. Each keyword paginates on its own source-ID progress within the page limit; shared IDs across keywords are not exhaustion. A repeated page with more advertised results marks the scan as limited.
+- JEV batches contain at most 20 cards and 30,000 UTF-16 code units in the actual serialized JSON body, with up to three workers and a 30s request timeout. Batches share an HTTP connection pool and selection announces one status for the candidate set. Descriptions are never truncated; an oversized individual listing fails before any batch is sent.
 - The selector returns source-bound cards plus `:selection` counts; partial/malformed responses fail the whole selection. A valid empty decision remains empty. Tracker failures defer the check without marking candidates seen.
 - Reconcile typed decisions before admission: missing product identity, explicit incompatibility and current-offer price/currency conflict are excluded; concrete suspicious-source evidence can only produce an uncertain alternative. Missing photos/descriptions alone are not a filter. Historical purchase amounts are not current sale-price conflicts.
 
 
 ## Observability
 
-Three-layer architecture — each covers what the others miss:
-
-1. **Middleware** (sync path only): `wrap-trace-id` stamps UUID, `wrap-observability` emits mulog events + observe ring buffer. Only sees `handle-message` (sync), NOT `handle-message-stream!`.
-2. **observe/record! hooks** (all paths): `:llm-call` events at `core-agent` and `stream-agent` cover generative calls. `jev.clj` records each typed HTTP batch directly, including failures, model, latency, correlation ID and provider-reported usage/cost.
-3. **mulog events** (structured logs): `::agent.msg-in/out`, `::agent.turn.start/end/error` with trace-id, dialogue-id, latency-ms, tokens. Console publisher now, Prometheus/file later.
-
-**Trace ID flow**: handle-message-stream! generates UUID → passed to stream-agent → every observe event + mulog event carries it → grep one user's full trajectory.
-
-**Token tracking**: DeepSeek/OpenRouter returns `usage: {prompt_tokens, completion_tokens, total_tokens}` in raw response. `core-agent` passes it through as `:usage`. `consume-stream` captures it from SSE final chunk. Both emit `:llm-call` observe events. `observe/compute-stats` aggregates.
+`agent_turn.clj` creates the trace and dialogue IDs (or uses the trace supplied by the local simulation). The graph records each conversation LLM call and tool run in the observe ring with these IDs; mulog records turn start/end/error. The adapter reads token usage from SSE. JEV logs its own correlation ID, latency and reported usage for each typed batch.
 
 ## Simulation
 
@@ -82,12 +75,12 @@ Three-layer architecture — each covers what the others miss:
 20-query catalog covers: direct searches, research-first, budget/market, vague intent, follow-ups, edge cases (English, typos, greetings), product categories, Russian product names.
 
 Output: `~/agent-artifacts/tapalakbot-v2/simulation/<timestamp>/`
-- `events.jsonl` — every event with trace-id: query.start/end, draft.chunk (streaming deltas), status, llm-call, tool, msg-in/out
+- `events.jsonl` — query.start/end, checked draft output, status, llm-call, tool, msg-in/out
 - `summary.edn` — p50/p99 latency, total tokens, card counts, success rates
 
 Analysis helpers in `simulation.clj`: `load-events`, `events-by-trace`, `llm-call-stats`, `tool-call-stats`.
 
-**Draft states**: every streaming text delta is a `:draft.chunk` event with seq number. Reconstructs full response evolution — see WHERE the agent rambles, wastes tokens, or goes off track.
+Raw provider deltas are not Telegram drafts. The simulation callback sees checked conversational text; a direct catalog has cards and no generated draft.
 
 ## Running (local/dev)
 

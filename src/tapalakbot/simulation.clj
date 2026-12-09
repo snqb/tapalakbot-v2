@@ -2,8 +2,8 @@
   "Full-scale simulation runner for auto-research style improvements.
 
    Runs a batch of realistic user queries through the real agent pipeline
-   (ask-stream), capturing every event: LLM calls, tool calls, streaming
-   draft states, token usage, latency, errors.
+   (ask-stream), capturing model and tool events, checked output, token usage,
+   latency and errors.
 
    Output: JSONL event log + summary report at
    ~/agent-artifacts/tapalakbot-v2/simulation/<timestamp>/
@@ -27,13 +27,11 @@
      4. Re-run simulation → compare metrics
      5. Iterate
 
-   Draft states: streaming chunks are captured as :draft.chunk events,
-   so you can reconstruct how the response evolved token-by-token. This
-   lets you analyze WHERE the agent wastes tokens or goes off track."
+   Draft events contain checked conversational output only; direct catalogs
+   return source cards without streaming generated prose."
   (:require
    [tapalakbot.core :as t]
    [clj-harness.observe :as observe]
-   [clj-harness.stream :as stream]
    [com.brunobonacci.mulog :as u]
    [cheshire.core :as json]
    [clojure.string :as str]
@@ -115,9 +113,7 @@
 ;; ══════════════════════ EVENT CAPTURE ══════════════════════
 
 (defn- capture-observe-events!
-  "Snapshot the observe ring buffer, capture events that arrived since observe-before.
-   We can't filter by trace-id because handle-message-stream! generates its own trace-id
-   internally (different from the simulation's). Instead, capture all NEW events since baseline."
+  "Capture new observe events during this sequential simulation query."
   [write-fn observe-before]
   (let [events (observe/snapshot)
         matching (drop observe-before events)]
@@ -144,7 +140,7 @@
 
     ;; Capture observe events BEFORE running (baseline)
     (let [observe-before (count (observe/snapshot))
-          ;; stream-cb captures every text delta (draft states)
+          ;; Only checked conversational output reaches this callback.
           stream-cb (fn [delta]
                       (let [seq-n @chunk-seq]
                         (swap! chunk-seq inc)
@@ -174,7 +170,7 @@
           ;; Run the actual query through the real pipeline
           result (try
                    (t/ask-stream user-id query status-cb
-                                 {:stream-cb stream-cb
+                                 {:stream-cb stream-cb :trace-id trace-id
                                   :search-status-cb search-status-cb
                                   :early-photos-cb early-photos-cb})
                    (catch Exception e
@@ -199,7 +195,6 @@
                       (and (> text-len 500) (<= card-count 25)) :good
                       (and (> text-len 100) (zero? card-count)) :good
                       (and (zero? text-len) (> card-count 0)) :empty-text
-                      (> card-count 25) :too-many-cards
                       :else :ok)]
 
         (write-fn {:event :query.end

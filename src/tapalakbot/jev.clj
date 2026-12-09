@@ -4,17 +4,18 @@
   Jev only annotates source cards. It is never allowed to invent, rewrite, or
   supplement source listing facts. Malformed or partial responses fail closed."
   (:require
-   [cheshire.core :as json]
    [clj-harness.infra :as infra]
    [clj-harness.observe :as observe]
    [clojure.string :as str]
-   [com.brunobonacci.mulog :as u])
+   [com.brunobonacci.mulog :as u]
+   [tapalakbot.jev-batch :as batch]
+   [tapalakbot.jev-http :as http]
+   [tapalakbot.lalafo-collection :as collection])
   (:import
    [java.util.concurrent Callable Executors TimeUnit TimeoutException]))
 
 (def ^:private max-inputs 200)
 (def ^:private max-batch 20)
-(def ^:private max-context-chars 30000)
 (def ^:private request-timeout-ms 30000)
 (def ^:private max-workers 3)
 
@@ -93,7 +94,7 @@
     (when (or (nil? id) (not (string? title)) (not (string? desc)))
       (unavailable "Card is missing a complete source identity or description"
                    {:card-id id}))
-    (cond-> {:id id :title title :desc desc}
+    (cond-> (assoc (collection/card-specs card) :id id :title title :desc desc)
       (some? (card-value card :price)) (assoc :price (card-value card :price))
       (some? (card-value card :currency)) (assoc :currency (card-value card :currency))
       (some? (card-value card :price-kgs)) (assoc :price-kgs (card-value card :price-kgs))
@@ -127,35 +128,6 @@
                 (cond-> {:type type :instructions (question-instruction query idx kind)}
                   criteria (assoc :criteria criteria))])
              question-kinds)))
-
-(defn- item-size [query idx card]
-  (count (json/generate-string {:state {:query query :listings [card]}
-                                :questions (questions-for query idx)})))
-
-(defn chunk-cards
-  "Partition cards into <=20 inputs and conservative <=30k character requests.
-   Descriptions are never truncated. A single oversized card fails explicitly."
-  [query cards]
-  (loop [remaining (vec cards) idx 0 current [] size 0 batches []]
-    (if (empty? remaining)
-      (cond-> batches (seq current) (conj current))
-      (let [card (first remaining)
-            n (item-size query idx card)]
-        (when (> n max-context-chars)
-          (unavailable "A single listing exceeds Jev context limit"
-                       {:card-id (:id card) :context-chars n}))
-        (if (or (empty? current)
-                (and (< (count current) (batch-limit))
-                     (<= (+ size n) max-context-chars)))
-          (recur (subvec remaining 1) (inc idx) (conj current [idx card])
-                 (+ size n) batches)
-          (recur remaining idx [] 0 (conj batches current)))))))
-
-(defn- batch-request [query indexed-cards]
-  {:model (model)
-   :state {:query query
-           :listings (mapv (fn [[idx card]] (assoc card :index idx)) indexed-cards)}
-   :questions (apply merge (map (fn [[idx _]] (questions-for query idx)) indexed-cards))})
 
 (defn- lookup [m k]
   (or (get m k) (get m (name k))))
@@ -294,56 +266,46 @@
      :total-tokens (lookup usage :total_tokens)
      :cost-usd (or (lookup usage :cost) (lookup usage :cost_usd))}))
 
-(defn- call-batch [query indexed-cards status-cb]
+(defn- call-batch [{:keys [url api-key model-id timeout]} {:keys [body requested batch-size]}]
   (let [started (System/nanoTime)
-        request (batch-request query indexed-cards)
-        correlation (str (java.util.UUID/randomUUID))
-        api-key (nonblank (infra/read-api-key :openrouter))]
-    (when-not api-key
-      (unavailable "Jev API key is unavailable"))
+        correlation (str (java.util.UUID/randomUUID))]
     (try
-      (when status-cb
-        (status-cb (str "Проверяю полные объявления: " (count indexed-cards) " шт.…")))
-      (let [response (infra/http-post (endpoint) (json/generate-string request)
-                                      :headers {"Authorization" (str "Bearer " api-key)
-                                                "X-Correlation-Id" correlation}
-                                      :timeout-ms (timeout-limit))
+      (let [response (http/post url body api-key correlation timeout)
             latency (long (/ (- (System/nanoTime) started) 1000000))
             usage (usage-data response)
-            requested (keys (:questions request))]
-        (validate-response response requested)
-        (observe/record! (merge {:type :llm-call :model (model) :latency-ms latency
-                                 :correlation-id correlation :batch-size (count indexed-cards)} usage))
-        (u/log ::jev.llm-call :model (model) :latency-ms latency
-               :correlation-id correlation :batch-size (count indexed-cards)
+            answers (validate-response response requested)]
+        (observe/record! (merge {:type :llm-call :model model-id :latency-ms latency
+                                 :correlation-id correlation :batch-size batch-size} usage))
+        (u/log ::jev.llm-call :model model-id :latency-ms latency
+               :correlation-id correlation :batch-size batch-size
                :prompt-tokens (:prompt-tokens usage)
                :completion-tokens (:completion-tokens usage)
                :total-tokens (:total-tokens usage) :cost-usd (:cost-usd usage))
-        response)
+        {:answers answers :cost-usd (:cost-usd usage)})
       (catch Exception e
         (let [latency (long (/ (- (System/nanoTime) started) 1000000))]
-          (observe/record! {:type :llm-call :model (model) :latency-ms latency
-                            :correlation-id correlation :batch-size (count indexed-cards)
+          (observe/record! {:type :llm-call :model model-id :latency-ms latency
+                            :correlation-id correlation :batch-size batch-size
                             :ok? false :error-class (.getName (class e))})
-          (u/log ::jev.llm-call :model (model) :latency-ms latency
-                 :correlation-id correlation :batch-size (count indexed-cards)
+          (u/log ::jev.llm-call :model model-id :latency-ms latency
+                 :correlation-id correlation :batch-size batch-size
                  :ok false :error-class (.getName (class e)))
           (throw e))))))
 
-(defn- run-batches [query batches status-cb]
-  (let [executor (Executors/newFixedThreadPool (worker-limit))]
+(defn- run-batches [{:keys [timeout] :as context} batches]
+  (let [executor (Executors/newFixedThreadPool (min (count batches) (worker-limit)))]
     (try
       (let [futures (mapv (fn [batch]
                             (.submit executor
                                      ^Callable (bound-fn []
-                                                 (call-batch query batch status-cb))))
+                                                 (call-batch context batch))))
                           batches)]
         (mapv (fn [future]
                 (try
-                  (.get future (timeout-limit) TimeUnit/MILLISECONDS)
-                  (catch TimeoutException e
+                  (.get future timeout TimeUnit/MILLISECONDS)
+                  (catch TimeoutException _
                     (.cancel future true)
-                    (unavailable "Jev request timed out" {:timeout-ms (timeout-limit)}))
+                    (unavailable "Jev request timed out" {:timeout-ms timeout}))
                   (catch Exception e
                     (unavailable "Jev request failed" {:cause (or (ex-message e) (str e))}))))
               futures))
@@ -356,32 +318,30 @@
   [query cards opts]
   (when-not (string? query)
     (unavailable "Jev selection requires a full query string"))
-  (let [cards (vec cards)]
+  (let [cards (vec cards)
+        model-id (model)]
     (when (> (count cards) max-inputs)
       (unavailable "Jev selection accepts at most 200 cards" {:count (count cards)}))
     (if (empty? cards)
       {:cards []
-       :selection {:model (model) :input-count 0 :accepted-count 0 :rejected-count 0
+       :selection {:model model-id :input-count 0 :accepted-count 0 :rejected-count 0
                    :uncertain-count 0 :duration-ms 0 :cost-usd nil}}
       (let [started (System/nanoTime)
-            source (mapv source-card cards)
-            batches (chunk-cards query source)
-            responses (run-batches query batches (:status-cb opts))]
-        ;; Responses are validated in call-batch. Reconstruct answers from each
-        ;; response while preserving the original source-card indexes.
-        (let [answers (apply merge
-                             (map (fn [response batch]
-                                    (validate-response response
-                                                       (keys (:questions (batch-request query batch)))))
-                                  responses batches))
-              selected (annotate-cards cards answers)
-              direct (count (filter #(= :direct (get-in % [:decision :fit])) selected))
-              possible (count (filter #(= :possible (get-in % [:decision :fit])) selected))
-              rejected (- (count cards) (count selected))
-              duration-ms (long (/ (- (System/nanoTime) started) 1000000))
-              cost (let [costs (keep #(lookup (usage-data %) :cost-usd) responses)]
-                     (when (seq costs) (double (reduce + costs))))]
-          {:cards selected
-           :selection {:model (model) :input-count (count cards)
-                       :accepted-count direct :rejected-count rejected
-                       :uncertain-count possible :duration-ms duration-ms :cost-usd cost}})))))
+            batches (batch/plan model-id query (map source-card cards) questions-for (batch-limit))
+            api-key (or (nonblank (infra/read-api-key :openrouter))
+                        (unavailable "Jev API key is unavailable"))
+            _ (when-let [status (:status-cb opts)]
+                (status (str "Проверяю полные объявления: " (count cards) " шт.…")))
+            responses (run-batches {:url (endpoint) :api-key api-key :model-id model-id
+                                    :timeout (timeout-limit)} batches)
+            answers (into {} (mapcat :answers) responses)
+            selected (annotate-cards cards answers)
+            possible (count (filter #(= :possible (get-in % [:decision :fit])) selected))
+            costs (seq (keep :cost-usd responses))]
+        {:cards selected
+         :selection {:model model-id :input-count (count cards)
+                     :accepted-count (- (count selected) possible)
+                     :rejected-count (- (count cards) (count selected))
+                     :uncertain-count possible
+                     :duration-ms (long (/ (- (System/nanoTime) started) 1000000))
+                     :cost-usd (when costs (double (reduce + costs)))}}))))

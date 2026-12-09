@@ -2,7 +2,7 @@
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [clj-harness.core :as harness]
+            [tapalakbot.agent-graph :as graph]
             [clj-harness.infra :as infra]
             [tapalakbot.conversation :as conversation]
             [tapalakbot.core :as core]
@@ -51,13 +51,7 @@
         drafts (atom [])]
     (with-redefs [infra/read-api-key (constantly "test")
                   infra/http-post (fn [& _] (typed-response [false]))
-                  harness/handle-message-stream!
-                  (fn [bot user-id _ stream-cb & _]
-                    (stream-cb raw)
-                    (swap! core/*current-session* update "messages" conj
-                           {"role" "assistant" "content" raw})
-                    (when-let [save (:on-save bot)] (save user-id core/*current-session*))
-                    {:content raw})]
+                  graph/run! (fn [_] {:content raw})]
       (run-with-session state
         (fn [user-id session persisted]
           (let [result (core/ask-stream user-id "покажи варианты" nil
@@ -65,7 +59,9 @@
                                                       (is (= [text] @persisted))
                                                       (swap! drafts conj text))})]
             (is (= [(:text result)] @drafts))
-            (is (= (:text result) (get-in @session ["messages" 0 "content"])))
+            (is (= [{"role" "user" "content" "покажи варианты"}
+                    {"role" "assistant" "content" (:text result)}]
+                   (get @session "messages")))
             (is (not= raw (:text result)))))))))
 
 (deftest photo-only-turns-are-checked-even-without-an-admitted-card
@@ -87,15 +83,12 @@
                     search/reselect-cards (fn [& _]
                                             (assoc selected :cards (if admitted? [inspected] [])
                                                             :candidates [inspected]))
-                    harness/handle-message-stream!
-                    (fn [_ _ _ stream-cb & _]
+                    graph/run!
+                    (fn [_]
                       (reset! core/*captured-search* selected)
                       (reset! core/*captured-cards* (:cards selected))
                       ((tool "inspect_listings") {"listing_ids" [(if owned? "a" "foreign")]
                                                    "focus" "Прочитай надпись"})
-                      (stream-cb raw)
-                      (swap! core/*current-session* update "messages" conj
-                             {"role" "assistant" "content" raw})
                       {:content raw})]
         (run-with-session state
           (fn [user-id _ persisted]
@@ -158,6 +151,7 @@
                   core/*captured-search* (atom nil)]
           (let [context (json/parse-string
                          ((tool "search") {"user_want" "телефон"
+                                             "continue_after_search" true
                                              "queries" ["телефон"]
                                              "new_request" true
                                              "price_min" nil "price_max" nil

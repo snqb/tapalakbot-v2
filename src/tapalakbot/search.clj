@@ -2,8 +2,8 @@
   "Full-source Lalafo collection, deterministic budget checks and JEV selection."
   (:require [tapalakbot.query-builder :as qb]
             [tapalakbot.lalafo :as lalafo]
+            [tapalakbot.lalafo-collection :as collection]
             [tapalakbot.jev :as jev]
-            [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.tools.logging :as log]))
 
@@ -15,10 +15,7 @@
                     (if (string? image) image
                         (or (get image "original_url") (get image "thumbnail_url"))))]
     (merge
-     (into {} (map (fn [[k v]] [(keyword k) v]))
-           (select-keys item ["year" "mileage" "engine" "engine_volume"
-                              "gearbox" "transmission" "fuel" "fuel_type"
-                              "body_type" "drive" "color" "colour" "brand" "model"]))
+     (collection/card-specs item)
      {:id (get item "id")
      :title (get item "title")
      :desc (or (get item "desc") (get item "description") "")
@@ -32,17 +29,6 @@
      :city (get item "city")
      :condition (get item "condition")
       :params (get item "params")})))
-
-(defn dedup-cards
-  "Deduplicate source IDs/URLs while retaining distinct offers for the same model."
-  [cards]
-  (:cards
-   (reduce (fn [{:keys [seen] :as state} card]
-             (let [key (or (when (:id card) [(:platform card) (str (:id card))])
-                           (:url card))]
-               (if (and key (contains? seen key)) state
-                   (-> state (update :seen conj key) (update :cards conj card)))))
-           {:seen #{} :cards []} cards)))
 
 (defn card-price-kgs
   "Return a known KGS amount, never treating a raw foreign-currency price as KGS."
@@ -100,29 +86,26 @@
          excluded (set (map str excluded-ids))]
      (try
        (when status-cb (status-cb "Собираю объявления с Lalafo…"))
-       (let [raw (lalafo/search {"queries" terms "price_min" minimum "price_max" maximum
-                                 "city_id" city-id "category_id" category-id
-                                 "per_page" 200 "candidate_limit" 200})
-             data (if (string? raw) (json/parse-string raw) raw)
-             _ (when (or (not (map? data)) (get data "error"))
-                 (throw (ex-info "Marketplace collection unavailable" {:type :collection-unavailable})))
-             collection (get data "stats" {})
-             candidates (->> (get data "items" [])
-                             (mapv lalafo-item->card)
-                             dedup-cards
-                             (filterv #(and (within-budget? % minimum maximum)
-                                            (not (contains? excluded (str (:id %)))))))
+       (let [{candidates :items collection :stats}
+             (lalafo/collect terms {:city-id city-id :category-id category-id
+                                    :price-min minimum :price-max maximum :excluded-ids excluded
+                                    :candidate (fn [row]
+                                                 (let [card (lalafo-item->card row)]
+                                                   (when (within-budget? card minimum maximum) card)))})
              selected (jev/select-cards effective-query candidates
                                         {:status-cb status-cb
                                          :price-min minimum :price-max maximum})
              cards (vec (:cards selected))]
+         (when (and (empty? cards) (pos? (:failed-queries collection)))
+           (throw (ex-info "Incomplete marketplace scan has no confirmed listings"
+                           {:type :collection-unavailable})))
          (log/info :search-selected :query user-query :candidates (count candidates)
                    :accepted (count cards) :model (get-in selected [:selection :model]))
          (merge base {:cards cards :stats (compute-stats cards)
                       :evaluated-ids (mapv :id candidates)
                       :candidates candidates
                       :selection (:selection selected)
-                      :collection (into {} (map (fn [[k v]] [(keyword k) v])) collection)
+                      :collection collection
                       :search-status :ok}))
        (catch Exception e
          (log/error e :search-unavailable :query user-query :type (:type (ex-data e)))

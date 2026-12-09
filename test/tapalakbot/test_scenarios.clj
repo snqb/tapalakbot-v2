@@ -2,66 +2,24 @@
   "50 test scenarios for TapalakBot agent.
    Tests cover: basic search, edge cases, follow-ups, context resets, error handling."
   (:require [tapalakbot.core :as t]
-            [tapalakbot.lalafo :as lalafo]
-            [clj-harness.core :as h]
-            [clj-harness.effects :as fx]
-            [clojure.core.async :refer [chan sliding-buffer close! <!!]]
-            [clojure.string :as str]
-            [cheshire.core :as json]
-            [clojure.tools.logging :as log]))
+            [clojure.string :as str]))
 
 ;; ════════════════════════════ TEST INFRA ════════════════════════════
 
-(def ^:private test-bot (atom nil))
-
-(defn- get-bot []
-  (or @test-bot
-      (let [bot (h/create-bot {:name "test"
-                               :prompt t/system-prompt
-                               :tools t/tools
-                               :model :deepseek-v4-pro
-                               :provider :deepseek
-                               :max-turns 5
-                               :nudges {:required-steps ["smart_search"]
-                                        :recover-tool-errors? true}})]
-        (reset! test-bot bot)
-        bot)))
-
 (defn- query-bot
-  "Send a message to the bot and return the response.
-   Options:
-     :user-id — user identifier (default: \"test-user\")
-     :timeout-ms — max wait time (default: 60000)"
-([text] (query-bot text {}))
-   ([text {:keys [user-id timeout-ms] :or {user-id "test-user" timeout-ms 120000}}]
-   (let [bot (get-bot)
-         events> (chan (sliding-buffer 64))
-         result-promise (promise)]
-     ;; Run in a future with timeout
-     (future
-       (try
-         (let [result (h/handle-message bot user-id text :events> events>)]
-           (deliver result-promise result))
-         (catch Exception e
-           (deliver result-promise {:error (.getMessage e)}))))
-     ;; Wait for result with timeout
-     (let [result (deref result-promise timeout-ms {:error "timeout"})]
-       (close! events>)
-       result))))
+  ([text] (query-bot text {}))
+  ([text {:keys [user-id timeout-ms] :or {timeout-ms 120000}}]
+   (let [result (future (t/ask-stream (or user-id (str "scenario-" (random-uuid))) text nil))]
+     (try
+       (let [reply (deref result timeout-ms ::timeout)]
+         (if (= ::timeout reply)
+           (do (future-cancel result) {:error "timeout"})
+           (select-keys reply [:text :cards :search-status])))
+       (catch Exception e {:error (.getMessage e)})))))
 
-(defn- query-bot-with-context
-  "Send multiple messages in sequence to test context."
-  [messages]
-  (let [bot (get-bot)
-        uid (str "ctx-" (System/currentTimeMillis))]
-    (mapv (fn [msg]
-            (let [events> (chan (sliding-buffer 64))
-                  result (try
-                           (h/handle-message bot uid msg :events> events>)
-                           (catch Exception e {:error (.getMessage e)}))]
-              (close! events>)
-              result))
-          messages)))
+(defn- query-bot-with-context [messages]
+  (let [opts {:user-id (str "ctx-" (random-uuid))}]
+    (mapv #(query-bot % opts) messages)))
 
 (defn- assert-contains
   "Assert that text contains expected substring."

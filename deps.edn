@@ -8,6 +8,8 @@
         clj-http/clj-http {:mvn/version "3.13.0"}
         clj-harness/clj-harness {:git/url "https://github.com/snqb/clj-harness.git"
                                  :git/sha "20063935bda1d99a9285b5f587ec7fe5803dabce"}
+        org.bsc.langgraph4j/langgraph4j-core {:mvn/version "1.9.12"}
+        com.openai/openai-java {:mvn/version "5.0.0"}
         ring/ring-core {:mvn/version "1.13.0"}
         ring/ring-jetty-adapter {:mvn/version "1.13.0"}
         ring/ring-json {:mvn/version "0.5.1"}
