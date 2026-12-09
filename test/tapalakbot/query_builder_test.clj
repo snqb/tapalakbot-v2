@@ -244,7 +244,7 @@
 
   ;; Different currencies
   (assert-eq "до 5000 сом" (qb/extract-price "до 5000 сом") {:price-min nil :price-max 5000})
-  (assert-eq "до 1000 тенге" (qb/extract-price "до 1000 тенге") {:price-min nil :price-max 1000})
+  (assert-eq "тенге is not a KGS amount" (qb/extract-price "до 1000 тенге") nil)
 
   ;; Price with extra text
   (assert-eq "цена до 15000" (qb/extract-price "цена до 15000 торг") {:price-min nil :price-max 15000})
@@ -268,3 +268,17 @@
   (let [parsed (qb/parse "Toyota Camry 70 до 2 млн")]
     (is (= "Toyota Camry 70" (:query parsed)))
     (is (= 2000000 (:price-max parsed)))))
+
+(deftest monetary-spans-preserve-product-specifications
+  (doseq [[input expected-query lo hi]
+          [["iPhone 13 от 25 до 60 тыс. сом" "iPhone 13" 25000 60000]
+           ["iPhone 13 от 25к" "iPhone 13" 25000 nil]
+           ["телефон от 128 ГБ до 60 тыс. сом" "телефон от 128 ГБ" nil 60000]
+           ["роутер Wi-Fi 6 2-3 антенны до 5 тыс. сом" "роутер Wi-Fi 6 2-3 антенны" nil 5000]
+           ["велосипед ОТ 1,5 млн сом" "велосипед" 1500000 nil]
+           ["часы 500–2 тыс. сом" "часы" 500 2000]
+           ["часы от 25 сом до 60 тыс." "часы" 25 60000]
+           ["телефон до 60 000 KGS" "телефон" nil 60000]
+           ["iPhone 13 до 500 USD" "iPhone 13 до 500 USD" nil nil]
+           ["телефон от 128 до 256 ГБ" "телефон от 128 до 256 ГБ" nil nil]]]
+    (is (= [expected-query lo hi] ((juxt :query :price-min :price-max) (qb/parse input))) input)))

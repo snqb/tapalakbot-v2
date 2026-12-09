@@ -103,6 +103,18 @@
         (is (= 50000 (get-in result [:qb-result :price-max])))
         (is (not (re-find #"10000|20000" @seen-query)))))))
 
+(deftest scaled-range-and-technical-constraint-survive-search-and-refinement
+  (let [intent "телефон от 128 ГБ от 25 до 60 тыс. сом"
+        rows (mapv (fn [price] {"id" (str price) "title" "Телефон" "price" price "currency" "KGS"})
+                   [24999 25000 60000 60001])]
+    (with-redefs [lalafo/get-json (feed rows)
+                  jev/select-cards (fn [_ cards _] {:cards cards})]
+      (let [initial (search/search intent)
+            refined (search/search intent {:budget-override? true :price-max 25000})]
+        (is (= ["25000" "60000"] (mapv :id (:cards initial))))
+        (is (= ["24999" "25000"] (mapv :id (:cards refined))))
+        (is (= "телефон от 128 ГБ\nДействующий бюджет в сомах: до 25000" (:query refined)))))))
+
 (deftest explicit-rejected-ids-never-reenter-semantic-selection
   (let [seen (atom nil)]
     (with-redefs [lalafo/get-json
