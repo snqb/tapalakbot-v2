@@ -103,8 +103,7 @@
   (let [url (str "https://lalafo.kg/ad/?" (apply str (repeat 1800 "&")))
         cards (mapv #(hash-map :result-index % :title (str "Товар " %) :url (str url %)) (range 1 8))
         opts {:prefix-html (str "<p>" (apply str (repeat 5000 "я")) "</p>") :pool-count 7}
-        page (r/result-page cards opts)
-        html (r/render-results-rich page opts)]
+        {page :cards html :content} (r/result-page cards opts)]
     (is (= (subvec cards 0 2) page))
     (is (every? true? (map identical? page cards)))
     (is (str/starts-with? html (:prefix-html opts)))
@@ -122,11 +121,11 @@
   (let [cards (mapv #(hash-map :title (str "A" %) :desc (apply str (repeat 5000 "🙂"))
                                :url (str "https://lalafo.kg/ad/" %)
                                :recommendation {:checks ["Проверка"]}) (range 1 21))
-        page (r/result-page cards {})]
+        {page :cards html :content} (r/result-page cards {})]
     (is (= 20 (count page)))
     (is (every? true? (map identical? page cards)))
     (is (= (mapv :url cards)
-           (mapv second (re-seq #"<a href=\"([^\"]+)\">A\d+</a>" (r/render-results-rich cards)))))))
+           (mapv second (re-seq #"<a href=\"([^\"]+)\">A\d+</a>" html))))))
 
 (deftest full-pool-splits-only-at-a-physical-limit
   (let [cards (mapv (fn [i] {:result-index i :price 1000.50M :currency "KGS"
@@ -136,9 +135,8 @@
     (loop [remaining cards delivered []]
       (if (empty? remaining)
         (is (every? true? (map identical? cards delivered)))
-        (let [page (r/result-page remaining opts)
-              n (count page)
-              html (r/render-results-rich page opts)]
+        (let [{page :cards html :content} (r/result-page remaining opts)
+              n (count page)]
           (is (pos? n))
           (is (= (mapv :result-index page)
                  (mapv (comp parse-long second) (re-seq #"<b>(\d+)\.</b> <a href=" html))))
@@ -186,8 +184,9 @@
         bytes (alength (.getBytes (r/render-results-rich cards group) "UTF-8"))
         opts (assoc group :prefix-html (apply str (repeat (- 32767 bytes) \x)))]
     (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich (take 2 cards) opts)))
-    (is (= cards (r/result-page cards opts)))
-    (is (= 32767 (alength (.getBytes (r/render-results-rich cards opts) "UTF-8"))))
+    (let [{page :cards html :content} (r/result-page cards opts)]
+      (is (= cards page))
+      (is (= 32767 (alength (.getBytes html "UTF-8")))))
     (is (thrown? clojure.lang.ExceptionInfo
                  (r/render-results-rich cards (update opts :prefix-html str "x"))))))
 
@@ -243,10 +242,10 @@
         ;; Precisely enough space for four titles and their shared price unit.
         room (- 32767 (alength (.getBytes (r/render-results-rich four) "UTF-8")))
         opts {:prefix-html (apply str (repeat room \x))}
-        page (r/result-page cards opts)]
+        {page :cards html :content} (r/result-page cards opts)]
     (is (= four page))
     (is (every? true? (map identical? four page)))
-    (is (str/includes? (r/render-results-rich page opts) "<caption>Планшет, Apple</caption>"))
+    (is (str/includes? html "<caption>Планшет, Apple</caption>"))
     (is (= ["сом" "4\u202f200" "4\u202f200" "4\u202f200" "4\u202f200"]
-           (price-column (r/render-results-rich page opts))))
+           (price-column html)))
     (is (thrown? clojure.lang.ExceptionInfo (r/render-results-rich cards opts)))))

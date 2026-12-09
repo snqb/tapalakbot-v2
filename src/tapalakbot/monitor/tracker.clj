@@ -79,12 +79,6 @@
   {:prefix-html (str "<p><b>Новые объявления</b> · "
                      (render/escape-html track-title) "</p>")})
 
-(defn- format-notification
-  "Render the heading and source cards within the same Rich Message budget."
-  [track-title items]
-  (render/render-results-rich items (notification-options track-title)))
-
-
 (defn- delivery-target
   "New rows use their persisted chat/topic. Legacy tg-N rows keep private chat."
   [{:keys [chat_id thread_id user_id]}]
@@ -133,8 +127,8 @@
             accepted-ids (set (keep #(some-> (item-id %) str) cards))
             evaluated-ids (set (keep #(some-> % str) (:evaluated-ids result)))
             rejected-ids (remove accepted-ids evaluated-ids)
-            batch (render/result-page (subvec cards 0 (min 5 (count cards)))
-                                      (notification-options title))]
+            {batch :cards content :content}
+            (render/result-page (subvec cards 0 (min 5 (count cards))) (notification-options title))]
         ;; JEV has made a completed decision about these IDs. They are not
         ;; positive listings and therefore do not depend on Telegram delivery.
         (doseq [item-id rejected-ids]
@@ -148,7 +142,7 @@
             {:new-items 0 :notified? false})
           (if-let [target (delivery-target track)]
             (let [sent (try
-                         (send-notification! target (format-notification title batch))
+                         (send-notification! target content)
                          (catch Exception e
                            (log/warn :track-notify-error :track-id id
                                      :error (.getMessage e))

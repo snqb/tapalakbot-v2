@@ -27,9 +27,7 @@
   [ordered-cards representation context offset]
   (let [cards (subvec (vec ordered-cards) offset)
         fitted (cond
-                 (= representation :rich)
-                 (let [shown (render/result-page cards context)]
-                   {:cards shown :content (render/render-results-rich shown context)})
+                 (= representation :rich) (render/result-page cards context)
 
                  (seq cards) (legacy-prefix cards context)
 

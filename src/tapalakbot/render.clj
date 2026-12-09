@@ -194,30 +194,37 @@
         rows
         (let [row (listing-row (+ start i) (nth cards i))
               minimum (str (linked-title (peek (:fields row)) (:href row)) (:note row))
-              remaining (budget/minus room (budget/cost minimum))]
+              [bytes tags] (budget/cost minimum)
+              ;; Every row also has tr, three td and a bold number, even
+              ;; when its whole title prefix and price unit are shared.
+              remaining (budget/minus room [bytes (+ tags 5)])]
           (if (every? #(not (neg? %)) remaining)
             (recur (conj rows row) remaining)
             (if (zero? i) (out-of-room! 1) rows)))))))
 
+(defn- checked-document [rows opts details]
+  (let [html (str (:prefix-html opts) (page-body rows opts) details)]
+    (if (budget/fits? budget/limit (budget/cost html)) html (out-of-room! (count rows)))))
+
 (defn result-page
-  "Longest original prefix fitting one physical Rich document with these options.
-   Throws if even the first original listing cannot be delivered intact."
+  "Return {:cards original-prefix :content html} for the largest fitting page.
+   Throws if even the first listing cannot be delivered intact."
   [cards opts]
   (let [cards (vec cards)
-        room (budget/minus budget/limit (budget/cost (str (:prefix-html opts) (selection-details opts))))
-        rows (possible-rows cards (or (:group-start opts) 1) room)]
-    (if (empty? rows)
-      (if (budget/fits? room (budget/cost (page-body rows opts))) cards (out-of-room! 0))
-      (subvec cards 0 (fitting-count rows opts room)))))
+        details (selection-details opts)
+        room (budget/minus budget/limit (budget/cost (str (:prefix-html opts) details)))
+        rows (possible-rows cards (or (:group-start opts) 1) room)
+        n (if (seq rows) (fitting-count rows opts room) 0)]
+    {:cards (subvec cards 0 n)
+     :content (checked-document (subvec rows 0 n) opts details)}))
 
 (defn render-results-rich
   "Render exactly the supplied cards or fail. Trusted :prefix-html counts toward the budget."
   ([cards] (render-results-rich cards {}))
   ([cards opts]
    (let [start (or (:group-start opts) 1)
-         rows (into [] (map-indexed #(listing-row (+ start %1) %2)) cards)
-         html (str (:prefix-html opts) (page-body rows opts) (selection-details opts))]
-     (if (budget/fits? budget/limit (budget/cost html)) html (out-of-room! (count rows))))))
+         rows (into [] (map-indexed #(listing-row (+ start %1) %2)) cards)]
+     (checked-document rows opts (selection-details opts)))))
 
 (defn render-welcome
   "Render welcome/greeting message."
