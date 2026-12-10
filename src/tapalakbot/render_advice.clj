@@ -89,10 +89,13 @@
                          title-fields)))
       opening)))
 
+(defn- seller-blocks [source]
+  (str/split (str/trim source) #"\R[ \t]*\R|\R(?=[ \t]*[-*•–—][ \t]+)"))
+
 (defn- seller-note [{:keys [desc description]} title-fields]
   (when-let [source (or desc description)]
     (when (string? source)
-      (let [blocks (str/split (str/trim source) #"\R[ \t]*\R|\R(?=[ \t]*[-*•–—][ \t]+)")
+      (let [blocks (seller-blocks source)
             lead (first blocks)
             quote-block #(quoted-statement % title-fields)]
         ;; Respect seller paragraph/list boundaries, including line-wrapped
@@ -103,10 +106,25 @@
                            (closing-quote lead title-fields)))
             (some #(when (re-find #"^\s*[-*•–—]\s+" %) (quote-block %)) (next blocks)))))))
 
+;; A seller's qualification is a quote, not a parameter value. Select whole
+;; statements only: e.g. never turn «включается, но только от сети» into
+;; «включается». Do not fill the comparison with unrelated catalogue prose.
+(def ^:private qualification
+  #"(?iuU)\b(?:но|однако|не|нет|без|только|сломан\p{L}*|разбит\p{L}*|поврежд\p{L}*|неисправ\p{L}*|царапин\p{L}*|трещин\p{L}*|дефект\p{L}*|but|only|except|broken|damaged|not|without)\b")
+
+(defn- seller-caveat [{:keys [desc description] :as card} title-fields]
+  (let [source (or desc description)]
+    (when (and (string? source) (re-find qualification source))
+      (let [note (seller-note card title-fields)]
+        (if (and note (re-find qualification note))
+          note
+          (some #(when (re-find qualification %) (quoted-statement % title-fields))
+                (seller-blocks source)))))))
+
 (defn nuance
   "One comparison note. Safety and uncertainty take precedence over a positive
    condition or feature; unrelated generated recommendations are never excerpts."
-  [{:keys [condition decision title] :as card}]
+  [{:keys [condition decision title] :as card} comparison-fields]
   (let [raw (source-condition condition)
         typed (some-> (:condition decision) name)
         state (or raw (conditions typed))
@@ -131,12 +149,14 @@
         title-fields (into #{(str/lower-case (str title))}
                            (map #(-> % str/trim str/lower-case))
                            (str/split (str title) #","))
-        detail (or (short-fact card title-fields) (seller-note card title-fields))]
-    (if (seq warnings)
-      (str/join " · " (cond-> (vec warnings) detail (conj detail)))
-      (or detail
-          ;; Never restate «Новое» as an unqualified positive after a seller's
-          ;; «почти новое» or «не новое». This rule does not suppress warnings.
-          (when (and state (not (str/includes? (str/lower-case (str title))
-                                              (str/lower-case state))))
-            state)))))
+        details (if (seq comparison-fields)
+                  [(seller-caveat card title-fields) (facts/comparison-brief card comparison-fields)]
+                  [(or (short-fact card title-fields) (seller-note card title-fields))])
+        notes (seq (concat warnings (keep identity details)))]
+    (if notes
+      (str/join " · " notes)
+      ;; Never restate «Новое» as an unqualified positive after a seller's
+      ;; «почти новое» or «не новое». This rule does not suppress warnings.
+      (when (and state (not (str/includes? (str/lower-case (str title))
+                                          (str/lower-case state))))
+        state))))

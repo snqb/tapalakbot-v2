@@ -108,6 +108,27 @@
               (is (= (:text result) (get (peek (get @session "messages")) "content")))
               (is (= (:text result) (get (peek (get (last @saves) "messages")) "content"))))))))))
 
+(deftest comparison-follows-the-buying-task-not-the-selector
+  (let [args (assoc (search-args "ноутбук") "queries" ["ноутбук"])
+        car (assoc args "user_want" "машина" "queries" ["машина"] "new_request" true)]
+    (with-flow {:responses [(tool-response (assoc args "new_request" true
+                                                  "compare_by" ["RAM" "ОЗУ" "Процессор"]))
+                            (tool-response (assoc args "price_max" 50000))
+                            (tool-response car)]
+                :items [(assoc (first cards) "params" {"RAM" "16 ГБ" "Процессор" "M1"})]}
+      (fn [{:keys [user-id calls observed]}]
+        (let [first-view (core/ask-stream user-id "Найди ноутбук" nil)
+              refined (core/ask-stream user-id "До 50000 сом" nil)
+              other (core/ask-stream user-id "Теперь покажи машины" nil)]
+          (is (= ["ОЗУ" "Процессор"] (:compare-by first-view)
+                 (get-in first-view [:request :compare-by])
+                 (:compare-by refined)))
+          (is (empty? (:compare-by other)))
+          (is (empty? (get-in other [:request :compare-by])))
+          (is (= 1 (:pool-count first-view)))
+          (is (not (re-find #"(?iu)ОЗУ|RAM|процессор" (selection-query @observed))))
+          (is (= 3 (count @calls))))))))
+
 (deftest clarification-and-follow-up-preserve-resolved-intent
   (let [resolved "пылесос для квартиры до 5000 сом"
         args (assoc (search-args resolved) "price_max" 5000)]

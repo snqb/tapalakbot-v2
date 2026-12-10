@@ -7,6 +7,8 @@
             [tapalakbot.advice-grounding :as grounding]
             [tapalakbot.search :as search]
             [tapalakbot.conversation :as conversation]
+            [tapalakbot.listing-facts :as facts]
+            [tapalakbot.comparison-view :as comparison]
             [tapalakbot.agent-tracking :as agent-tracking]
             [tapalakbot.locations :as locations]
             [tapalakbot.result-store :as result-store]
@@ -34,6 +36,7 @@
 continue_after_search=true ставь только если пользователь просит ещё одно действие после поиска: сравнить, посоветовать, проверить фото или оформить подписку. Иначе оставь false. Это относится и к уточнению условий списка.
 Для реальных объявлений вызови search. user_want — полностью разрешённая потребность,
 включая ограничения и причины отказов, а queries — короткие названия товара, не описание всей задачи.
+В compare_by передай до четырёх названий полей для колонки «Кратко»: сначала явно запрошенные, затем полезные для сравнения. Для известных полей используй точные названия: ОЗУ, Процессор, Накопитель, Видеокарта, Пробег, Год, Коробка передач. Накопитель — объём диска; не заменяй его или ОЗУ неоднозначным «Объём памяти». Для других товаров используй их собственные названия полей. Не передавай значения. При уточнении бюджета сохрани прежние поля. Это настройка показа, не фильтр и не повод продолжать ход после search.
 Раскрывай сокращения в user_want: б/у — бывший в употреблении, не новый; сами ограничения не ослабляй.
 Не включай в user_want номера старых карточек: их конкретные ID уже исключает сервер.
 Хотя бы одна формулировка должна быть базовым названием товара или точной моделью.
@@ -176,6 +179,9 @@ reason — осторожная гипотеза «стоит проверить
         new-request? (true? (get args "new_request"))
         active (conversation/current *current-session*)
         previous (when-not new-request? active)
+        compare-by (if (contains? args "compare_by")
+                     (facts/comparison-fields (get args "compare_by"))
+                     (:compare-by previous))
         researched (some-> *researched-intent* deref)
         ;; An opening catalog request is already the specification. A short
         ;; answer to a clarification needs the agent's resolved conversation.
@@ -200,7 +206,9 @@ reason — осторожная гипотеза «стоит проверить
                                          :budget-override? replace-budget?
                                          :excluded-ids (:excluded-ids previous)
                                          :status-cb *search-status-cb*}))
-            result (update found :cards #(result-order/order-cards % result-order/default-mode))]
+            result (-> found
+                       (assoc :compare-by compare-by)
+                       (update :cards #(result-order/order-cards % result-order/default-mode)))]
         (conversation/remember-search! *current-session*
                                        {:user-want query :queries (get args "queries")
                                         :city-id city-id :new-request new-request?}
@@ -330,14 +338,7 @@ reason — осторожная гипотеза «стоит проверить
     :execute recommend-execute}
    {:name "search"
     :description "Find listings and finish with the complete checked catalog. Supply up to 3 product names in queries and only the user's actual requirements in user_want. Do not infer features, brands, price or city. Explicit null bounds/city clear those constraints. new_request denotes a new buying task. Set continue_after_search=true ONLY for a requested comparison, photo inspection, recommendation or other action after searching."
-    :schema [:map
-             [:user_want :string]
-             [:queries [:vector :string]]
-             [:price_min [:maybe :int]]
-             [:price_max [:maybe :int]]
-             [:city_id [:maybe :int]]
-             [:continue_after_search {:optional true} :boolean]
-             [:new_request :boolean]]
+    :schema search/tool-schema
     :execute search-execute}
    {:name "reject_results"
     :description "Record ONLY explicit listing rejection in the CURRENT user message, before searching. quote must reproduce that current rejection verbatim, including the reason if given. Numbers refer to the latest displayed page. Previous rejections are already applied: NEVER replay their numbers on a new page. A changed condition without explicit listing rejection only changes user_want; do not invent rejected numbers."
@@ -430,8 +431,11 @@ reason — осторожная гипотеза «стоит проверить
                 unavailable? []
                 (and checked (seq @cards)) (filterv #(contains? accepted-ids (:id %)) (:cards checked))
                 :else @cards)
+         display (comparison/prepare pool (:compare-by selected) (:comparison-params-by-id selected))
          cached-selection (when selected
-                            (if unavailable? selected (assoc selected :cards pool)))]
+                            (if unavailable? selected
+                                (assoc selected :cards pool
+                                       :comparison-params-by-id (:params-by-id display))))]
      (turn/remember-reply! session text agent-text)
      (when selected
        (result-store/clear-numbered-ads! user-id)
@@ -442,10 +446,11 @@ reason — осторожная гипотеза «стоит проверить
      (log/info :ask-stream-done :text-len (count agent-text)
                :candidates (count pool) :cards (count pool)
                :search-status search-status)
-     {:text (or agent-text "") :cards pool :pool pool
+     {:text (or agent-text "") :cards (:cards display) :pool (:cards display)
       :pool-count (count pool)
       :cache-created-at (:cache-created-at selected)
       :stats @stats :query @query
+      :compare-by (:compare-by selected)
       :selection (:selection selected) :collection (:collection selected)
       :sort-mode (if (some :recommendation pool) :recommended result-order/default-mode)
       :search-status search-status :request (conversation/current session)})))

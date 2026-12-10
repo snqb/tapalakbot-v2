@@ -12,6 +12,7 @@
             [tapalakbot.core :as core]
             [tapalakbot.jev :as jev]
             [tapalakbot.lalafo :as lalafo]
+            [tapalakbot.lalafo-params :as params]
             [tapalakbot.result-delivery :as delivery]
             [tapalakbot.result-store :as store]
             [tapalakbot.telegram-conversation :as telegram]
@@ -22,6 +23,7 @@
 
 (defn- search-sse []
   (let [args {:user_want "робот-пылесос для влажной уборки" :queries ["робот пылесос"]
+              :compare_by ["Мощность"]
               :price_min nil :price_max nil :city_id nil :new_request true}
         delta {:role "assistant" :content "непроверенный черновик"
                :tool_calls [{:index 0 :id "catalog-1" :type "function"
@@ -54,12 +56,17 @@
                     store/ad-cache (atom {}) store/result-pools (atom {}) state/user-state (atom {})
                     tracking/manage! (fn [_ action _] (is (= :list action)) {:status :ok :tracks []})
                     lalafo/get-json (constantly {"items" [{"id" "1" "title" "Робот Alpha" "price" 2900 "currency" "KGS"
+                                                            "params" {"Мощность" "45 Вт"}
                                                             "url" "https://lalafo.kg/fixture/alpha"}
                                                            {"id" "2" "title" "Робот Beta" "price" 3200 "currency" "KGS"
                                                             "url" "https://lalafo.kg/fixture/beta"}]})
+                    params/fetch-params (fn [ids _]
+                                          (is (= ["2"] ids))
+                                          {:params-by-id {"2" [{"name" "Мощность" "value" "60 Вт"}]}})
                     jev/select-cards (fn [query [direct possible] _]
                                        (is (str/includes? query (:text message)))
                                        (is (not (str/includes? query "влажной")))
+                                       (is (nil? (:comparison-params possible)))
                                        {:cards [(assoc direct :decision {:fit :direct})
                                                 (assoc possible :decision {:fit :possible :condition :unknown})]
                                         :selection {:input-count 2 :accepted-count 1 :uncertain-count 1}})
@@ -72,6 +79,8 @@
         (is (= 1 (count @requests)))
         (is (= true (get (first @requests) "stream")))
         (is (= [[-402 17] [-402 17]] (mapv #(subvec % 0 2) @sent)))
+        (is (str/includes? (last (first @sent)) "45 Вт"))
+        (is (str/includes? (last (second @sent)) "60 Вт"))
         (let [[direct possible] (mapv #(str/replace (last %) "\u202f" " ") @sent)]
           (is (every? #(str/includes? (or direct "") %) ["Подходят под запрос" "https://lalafo.kg/fixture/alpha" "2 900"]))
           (is (every? #(str/includes? (or possible "") %) ["С оговорками" "https://lalafo.kg/fixture/beta" "3 200" "Состояние не указано"]))
@@ -81,6 +90,7 @@
             other (harness/get-or-create-session fresh (state/conversation-id (assoc message :thread-id 18)))
             task (buying/current session)]
         (is (= (:text message) (:user-want task)))
+        (is (= ["мощность"] (mapv str/lower-case (:compare-by task))))
         (is (= [[1 "1"] [2 "2"]] (mapv (juxt :number :id) (:shown-cards task))))
         (is (= ["user" "assistant"] (mapv #(get % "role") (get @session "messages"))))
         (is (not (str/includes? (pr-str @session) "непроверенный черновик")))

@@ -1,6 +1,7 @@
 (ns tapalakbot.render
   "Deterministic Telegram comparison pages over the original, ordered listings."
   (:require [clojure.string :as str]
+            [tapalakbot.listing-facts :as facts]
             [tapalakbot.render-advice :as advice]
             [tapalakbot.rich-budget :as budget]
             [tapalakbot.result-order :as result-order]))
@@ -48,11 +49,13 @@
   (if (str/blank? title) "Объявление" title))
 
 (defn render-card
-  "Compact single listing for the legacy text fallback; the caller supplies its number."
-  [{:keys [price currency url] :as card}]
-  (str (linked-title (display-title (:title card)) (source-href url))
-       " — <b>" (format-money price currency) "</b>"
-       (when-let [note (advice/nuance card)] (str " · " (escape-html note)))))
+  "One legacy listing, optionally with normalized comparison field names."
+  ([card] (render-card card []))
+  ([{:keys [price currency url] :as card} comparison-fields]
+   (str (linked-title (display-title (:title card)) (source-href url))
+        " — <b>" (format-money price currency) "</b>"
+        (when-let [note (advice/nuance card comparison-fields)]
+          (str " · " (escape-html note))))))
 
 (defn selection-summary-text
   "Describe only source counts and completed selection decisions."
@@ -108,10 +111,10 @@
                      (or (> n 1) (re-find #"\p{L}.*\d" (first common))))
             (str/join ", " common)))))))
 
-(defn- listing-row [number {:keys [result-index url title price currency] :as card}]
+(defn- listing-row [comparison-fields number {:keys [result-index url title price currency] :as card}]
   (let [title (display-title title)]
     {:number (or result-index number) :title title :fields (str/split title #", " -1)
-     :note (escape-html (or (advice/nuance card) "—"))
+     :note (escape-html (or (advice/nuance card comparison-fields) "—"))
      :amount (format-price price)
      :unit (when (some? price) (currency-html currency))
      :href (source-href url)}))
@@ -184,7 +187,7 @@
               n
               (recur (dec n)))))))))
 
-(defn- possible-rows [cards start room]
+(defn- possible-rows [cards start room comparison-fields]
   ;; Even a future caption cannot remove a row's last title field, note or
   ;; link. Stop before constructing projections for hundreds of later cards
   ;; when (for example) the first two escaped URLs already fill the document.
@@ -192,7 +195,7 @@
     (let [i (count rows)]
       (if (= i (count cards))
         rows
-        (let [row (listing-row (+ start i) (nth cards i))
+        (let [row (listing-row comparison-fields (+ start i) (nth cards i))
               minimum (str (linked-title (peek (:fields row)) (:href row)) (:note row))
               [bytes tags] (budget/cost minimum)
               ;; Every row also has tr, three td and a bold number, even
@@ -213,7 +216,7 @@
   (let [cards (vec cards)
         details (selection-details opts)
         room (budget/minus budget/limit (budget/cost (str (:prefix-html opts) details)))
-        rows (possible-rows cards (or (:group-start opts) 1) room)
+        rows (possible-rows cards (or (:group-start opts) 1) room (facts/comparison-fields (:compare-by opts)))
         n (if (seq rows) (fitting-count rows opts room) 0)]
     {:cards (subvec cards 0 n)
      :content (checked-document (subvec rows 0 n) opts details)}))
@@ -223,7 +226,8 @@
   ([cards] (render-results-rich cards {}))
   ([cards opts]
    (let [start (or (:group-start opts) 1)
-         rows (into [] (map-indexed #(listing-row (+ start %1) %2)) cards)]
+         fields (facts/comparison-fields (:compare-by opts))
+         rows (into [] (map-indexed #(listing-row fields (+ start %1) %2)) cards)]
      (checked-document rows opts (selection-details opts)))))
 
 (defn render-welcome

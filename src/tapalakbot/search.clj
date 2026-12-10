@@ -7,6 +7,19 @@
             [clojure.string :as str]
             [clojure.tools.logging :as log]))
 
+(def tool-schema
+  [:map
+   [:user_want :string]
+   [:queries [:vector :string]]
+   [:compare_by {:optional true
+                 :description "Up to four display field names, explicit requests first. Laptop RAM, CPU, disk capacity: use ОЗУ, Процессор, Накопитель respectively, never generic Объём памяти. Cars: Пробег, Год, Коробка передач. Use the relevant attribute label for other categories. Never supply values."}
+    [:vector {:max 4} [:string {:min 1 :max 80}]]]
+   [:price_min [:maybe :int]]
+   [:price_max [:maybe :int]]
+   [:city_id [:maybe :int]]
+   [:continue_after_search {:optional true} :boolean]
+   [:new_request :boolean]])
+
 (defn lalafo-item->card
   "Normalize source facts without shortening descriptions or inferring specifications."
   [item]

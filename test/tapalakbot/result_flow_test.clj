@@ -21,15 +21,19 @@
 (deftest initial-groups-sort-independently-in-their-original-messages
   (let [sent (atom []) edited (atom []) calls (atom 0)
         pool [{:id :expensive :title "High" :price 300 :currency "KGS"
+               :params {"Цвет" "синий" "Процессор" "Core i7"}
                :url "https://lalafo.kg/ad/high" :decision {:fit :direct}}
               {:id :cheap :title "Low" :price 100 :currency "KGS"
+               :params {"Цвет" "красный" "Процессор" "Ryzen 5"}
                :url "https://lalafo.kg/ad/low" :decision {:fit "direct"}}
               {:id :review :title "Review" :price 50 :currency "KGS"
+               :params {"Цвет" "серый" "Процессор" "Core i3"}
                :url "https://lalafo.kg/ad/review" :decision {:fit :possible}}]
         owner "tg-42:-100:17"]
     (with-redefs [result-store/result-pools (atom {}) result-store/ad-cache (atom {})
                   t/ask-stream (fn [& _] (swap! calls inc)
-                                 {:cards pool :pool pool :query "q" :search-status :ok})
+                                 {:cards pool :pool pool :query "q" :compare-by ["Процессор"]
+                                  :search-status :ok})
                   t/remember-view! (fn [& _])
                   conversation/rename-topic! (fn [& _])
                   delivery/send-rich! (fn [_ html keyboard thread-id]
@@ -51,6 +55,8 @@
         (is (str/includes? (:html direct) "https://lalafo.kg/ad/low"))
         (is (not (str/includes? (:html direct) "https://lalafo.kg/ad/review")))
         (is (str/includes? (:html possible) "https://lalafo.kg/ad/review"))
+        (is (every? #(str/includes? (:html direct) %) ["Core i7" "Ryzen 5"]))
+        (is (str/includes? (:html possible) "Core i3"))
         (@#'bot/handle-callback (assoc callback :data order-data))
         (is (= (:html direct) (:html (first @edited))))
         (let [sort-data (some #(let [v (get % "callback_data")]
@@ -58,6 +64,7 @@
                               (mapcat identity (get-in (first @edited) [:keyboard "inline_keyboard"])))]
           (@#'bot/handle-callback (assoc callback :data sort-data))
           (is (= (:id direct) (:id (second @edited))))
+          (is (str/includes? (:html (second @edited)) "Core i7"))
           (is (= :expensive (:id (result-store/get-ad owner 1))))
           (is (= :review (:id (result-store/get-ad owner 3))))
           (is (= 2 (count @sent)))
@@ -113,6 +120,7 @@
   (let [sent (atom []) edits (atom []) outcome (atom :confirmed)
         cards (mapv (fn [n] {:id n :title (str "Item " n) :price n :currency "KGS"
                               :decision {:fit :direct}
+                              :params {"Цвет" "белый" "Процессор" (str "CPU-" n)}
                               :url (str "https://lalafo.kg/ad/" n "/" (apply str (repeat 1000 "x")))})
                     (range 1 81))
         owner "tg-42:-100:17"
@@ -122,7 +130,8 @@
                           (when (and v (str/starts-with? v prefix)) v))
                        (mapcat identity (get keyboard "inline_keyboard"))))]
     (with-redefs [result-store/result-pools (atom {}) result-store/ad-cache (atom {})
-                  t/ask-stream (fn [& _] {:cards cards :pool cards :query "q" :search-status :ok})
+                  t/ask-stream (fn [& _] {:cards cards :pool cards :query "q" :search-status :ok
+                                          :compare-by ["Процессор"]})
                   t/remember-view! (fn [& _])
                   conversation/rename-topic! (fn [& _])
                   edit/edit-message! (fn [_ id _ html keyboard]
@@ -144,6 +153,9 @@
         (let [next-page (last @edits)
               back-data (button (:keyboard next-page) "back:")]
           (is (= 7 (:id next-page)))
+          (let [next-id (:id (first (result-store/confirmed-result-cards owner)))]
+            (is (> next-id 1))
+            (is (str/includes? (:html next-page) (str "CPU-" next-id "<"))))
           (is (some? back-data))
           (@#'bot/handle-callback (assoc callback :data back-data))
           (is (= (:html first-page) (:html (last @edits))))

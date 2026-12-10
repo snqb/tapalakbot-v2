@@ -1,15 +1,16 @@
 (ns tapalakbot.result-pages
   "Pure, capacity-bounded pages shared by initial delivery and cached navigation."
   (:require [clojure.string :as str]
+            [tapalakbot.listing-facts :as facts]
             [tapalakbot.render :as render]))
 
-(defn- legacy-prefix [cards context]
+(defn- legacy-prefix [cards context fields]
   (loop [n 0 rows [] row-bytes 0 content nil]
     (if (= n (count cards))
       {:cards cards :content content}
       (let [card (nth cards n)
             number (or (:result-index card) (+ (or (:group-start context) 1) n))
-            row (str "<b>" number ".</b> " (render/render-card card))
+            row (str "<b>" number ".</b> " (render/render-card card fields))
             bytes (+ row-bytes (alength (.getBytes ^String row "UTF-8")) (if (pos? n) 2 0))
             start (or (:result-index (first cards)) (:group-start context) 1)
             header (when (:result-group context) (render/result-header start number context))
@@ -29,7 +30,7 @@
         fitted (cond
                  (= representation :rich) (render/result-page cards context)
 
-                 (seq cards) (legacy-prefix cards context)
+                 (seq cards) (legacy-prefix cards context (facts/comparison-fields (:compare-by context)))
 
                  :else {:cards [] :content "Подходящих вариантов не подтверждено."})]
     (assoc fitted :offset offset :next-offset (+ offset (count (:cards fitted)))

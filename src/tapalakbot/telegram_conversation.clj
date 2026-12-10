@@ -123,6 +123,7 @@
             pool (result-order/order-cards
                   (vec (or (seq (:pool result)) (:cards result) [])) sort-mode)
             context {:query query :cards pool :selection (:selection result)
+                     :compare-by (:compare-by result)
                      :collection (:collection result) :sort-mode sort-mode
                      :cache-created-at (:cache-created-at result)
                      :alert-keyboard (when (= :ok (:search-status result))

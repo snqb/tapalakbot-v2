@@ -18,8 +18,8 @@
    (re-matches #"(?iu)(?:price|price[_ -].*|currency|url|link|phone|telephone|contact|id|slug|code|unit|units|value|values|name|label|title|metadata|цена|стоимость|валюта|ссылка|телефон|контакт|контакты)"
                (str/trim label))))
 
-(defn- unit-text [m]
-  (or (text (field m :unit)) (text (field m :units))))
+(defn- raw-unit [m]
+  (or (field m :unit) (field m :units)))
 
 (defn- with-unit [value unit]
   (if (and unit (not (str/ends-with? (str/lower-case value)
@@ -27,35 +27,38 @@
     (str value " " unit)
     value))
 
-(declare values-text)
-
-(defn- values-text [v]
+(defn- values-text [v qualify]
+  ;; Keep an unusable leaf as nil until the consumer decides whether it is
+  ;; safe to display the rest of a multi-valued parameter.
   (cond
     (map? v) (let [value (or (field v :value) (field v :values)
-                             (field v :name) (field v :title) (field v :label))
-                   unit (unit-text v)]
-               (map #(with-unit % unit) (values-text value)))
-    (sequential? v) (mapcat values-text v)
-    :else (if-let [s (text v)] [s] [])))
+                             (field v :name) (field v :title) (field v :label))]
+               (map #(qualify % (raw-unit v)) (values-text value qualify)))
+    (sequential? v) (if (seq v) (mapcat #(values-text % qualify) v) [nil])
+    :else [(text v)]))
+
+(defn- fact-value [v unit]
+  (when v (with-unit v (text unit))))
 
 (defn- pairs-for [label value unit]
   (when-let [label (text label)]
     (when-not (excluded-label? label)
-      (for [v (values-text value)] [label (with-unit v unit)]))))
+      (keep #(when-let [v (fact-value % unit)] [label v])
+            (values-text value fact-value)))))
 
-(defn- parameter-pairs [params]
+(defn- parameter-entries [params]
   (cond
     (map? params)
     (if-let [label (or (field params :label) (field params :name) (field params :title))]
-      (pairs-for label (or (field params :value) (field params :values)) (unit-text params))
-      (mapcat (fn [[k v]] (pairs-for k v nil)) params))
+      [[label (or (field params :value) (field params :values)) (raw-unit params)]]
+      (map (fn [[k v]] [k v nil]) params))
 
     (sequential? params)
     (mapcat (fn [entry]
               (if (and (sequential? entry) (= 2 (count entry))
                        (not (coll? (first entry))))
-                (pairs-for (first entry) (second entry) nil)
-                (parameter-pairs entry)))
+                [[(first entry) (second entry) nil]]
+                (parameter-entries entry)))
             params)
     :else []))
 
@@ -93,7 +96,7 @@
   "Return distinct [label value] source claims, prioritizing params, then fields, then description."
   [card]
   (distinct-pairs
-   (concat (parameter-pairs (field card :params))
+   (concat (mapcat #(apply pairs-for %) (parameter-entries (field card :params)))
            (mapcat (fn [[k label]] (pairs-for label (field card k) nil)) top-level-fields)
            (keep description-pair (description-lines card)))))
 
@@ -112,3 +115,128 @@
        (remove phone-only?)
        distinct
        vec))
+
+;; These are whole parameter names, never substrings of a title, another
+;; label or a value. In particular, storage capacity does not establish SSD.
+(def ^:private comparison-aliases
+  {"ОЗУ" ["RAM" "Оперативная память" "Объём оперативной памяти" "Оператива"
+          "Оперативная память ОЗУ, RAM (ГБ)" "ОЗУ (ГБ)"]
+   "Процессор" ["CPU" "Проц"]
+   "Видеокарта" ["GPU" "Графический процессор"]
+   "Накопитель" ["Объём накопителя" "Ёмкость накопителя" "Storage"]
+   "SSD" ["Объём SSD" "Ёмкость SSD"]
+   "Диагональ" ["Диагональ экрана" "Диагональ (дюйм)"]
+   "Год" ["Год выпуска" "Year"]
+   "Пробег" ["Пробег (км.)" "Пробег (км)" "Mileage"]
+   "Объём двигателя" ["Литраж" "Engine volume"]
+   "Коробка передач" ["КПП" "Коробка" "Трансмиссия" "Gearbox" "Transmission"]
+   "Привод" ["Тип привода"]
+   "Топливо" ["Тип топлива"]
+   "Кузов" ["Тип кузова"]})
+
+(defn- label-key [s]
+  (-> s str/trim str/lower-case (str/replace "ё" "е") (str/replace #"\p{Zs}+" " ")))
+
+(def ^:private canonical-by-key
+  (into {} (for [[canonical aliases] comparison-aliases
+                 label (cons canonical aliases)]
+             [(label-key label) canonical])))
+
+;; Only these exact source labels carry a unit not always present in the
+;; value. A bare «Объем двигателя: 2.4» must stay unitless.
+(def ^:private source-label-units
+  {"оперативная память озу, ram (гб)" "ГБ" "озу (гб)" "ГБ"
+   "пробег (км.)" "км" "пробег (км)" "км" "диагональ (дюйм)" "″"})
+
+(defn- comparison-name [s]
+  (when (and (string? s) (<= (count s) 64)
+             (not (re-find #"[\p{Cc}\p{Cf}]" s)))
+    (let [key (label-key s)]
+      (when (and (re-matches #"\p{L}[\p{L}\p{M}\d &/%.,()‐‑–-]*" key)
+                 (not (re-find #"(?iuU)www\.|\b\d+(?:[.,]\d+)?\s*(?:гб|тб|мб|gb|tb|mb|км|кг|сом)\b" key))
+                 (not (re-find #"(?iuU)\b(?:цен[аы]|стоимость|валюта|ссылка|телефон|номер телефона|контакты?|адрес|price|currency|url|link|phone|telephone|contact|email|id|slug|code|metadata)\b" key))
+                 (not (excluded-label? key)))
+        (get canonical-by-key key key)))))
+
+(defn comparison-fields
+  "Normalize a display-only request to at most four distinct ordered field names.
+   Unknown names can only match an exact source label; they are not display copy."
+  [fields]
+  (if (sequential? fields)
+    (into [] (comp (keep comparison-name) (distinct) (take 4)) fields)
+    []))
+
+(defn- safe-value? [s]
+  (and s (<= (count s) 72)
+       (not (re-find #"(?iu)[\p{Cc}\p{Cf}]|[a-z][\w+.-]*://|www\.|\S+@\S+|\+996[\s(-]*\d" s))))
+
+(defn- comparison-value [v raw-unit]
+  (let [unit (text raw-unit)]
+    (when (and (safe-value? v) (or (nil? raw-unit) (safe-value? unit)))
+      (with-unit v unit))))
+
+(defn- labeled-value [label v]
+  ;; If the value already spells a unit, preserve it as is. Range endpoints
+  ;; and bounds can inherit a unit only from their own source label.
+  (if-let [unit (and v (get source-label-units (label-key label)))]
+    (if (and (re-find #"\d" v)
+             (re-matches #"(?iuU)(?:(?:от|до|свыше|менее|более|и выше)|[\d\s.,+<>–—-])+" v))
+      (str v (when-not (= unit "″") " ") unit)
+      v)
+    v))
+
+(defn- join-complete [values]
+  ;; Stop as soon as the complete field can no longer fit. Never truncate
+  ;; a list of sizes or discard only the unsafe value and present the rest.
+  (reduce (fn [s v]
+            (if (and v (<= (+ (count s) (if s 2 0) (count v)) 72))
+              (if s (str s ", " v) v)
+              (reduced nil)))
+          nil (distinct values)))
+
+(defn- parameter-brief [name entries]
+  (let [label (if (contains? comparison-aliases name) name (text (ffirst entries)))
+        values (mapcat (fn [[label raw unit]]
+                         (map #(labeled-value label (comparison-value % unit))
+                              (values-text raw comparison-value)))
+                       entries)]
+    (when-let [complete (join-complete values)]
+      (str label ": " complete))))
+
+(defn- source-briefs [params wanted]
+  (let [grouped (reduce (fn [m [label raw unit]]
+                          (let [label (if (keyword? label) (name label) label)]
+                            (if-let [field-name (wanted (comparison-name label))]
+                              (update m field-name (fnil conj []) [label raw unit])
+                              m)))
+                        {} (parameter-entries params))]
+    (reduce-kv (fn [m field-name entries]
+                 (if-let [brief (parameter-brief field-name entries)]
+                   (assoc m field-name brief) m))
+               {} grouped)))
+
+(defn- resolved-briefs [card fields]
+  (let [wanted (set fields)
+        detail (when-let [params (field card :comparison-params)]
+                 (source-briefs params wanted))
+        missing (reduce disj wanted (keys detail))
+        feed (when (seq missing) (source-briefs (field card :params) missing))]
+    (mapv #(or (get detail %) (get feed %)) fields)))
+
+(defn missing-comparison-fields?
+  "Does this card lack a complete displayable parameter for any planned field?"
+  [card fields]
+  (boolean (and (seq fields) (some nil? (resolved-briefs card fields)))))
+
+(defn comparison-brief
+  "Return ordered whole facts from this card's params, never its prose. Only
+   the primary known field gets a missing marker, in server-owned language."
+  [card fields]
+  (when (seq fields)
+    (let [briefs (resolved-briefs card fields)
+          primary (first fields)
+          entries (if (and (nil? (first briefs)) (contains? comparison-aliases primary))
+                    (assoc briefs 0 (str primary ": нет данных в параметрах"))
+                    briefs)]
+      (when-let [present (seq (keep identity entries))]
+        (str/join " · " present)))))
