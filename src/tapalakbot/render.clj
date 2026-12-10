@@ -4,6 +4,7 @@
             [tapalakbot.listing-facts :as facts]
             [tapalakbot.render-advice :as advice]
             [tapalakbot.render-table-brief :as brief]
+            [tapalakbot.render-table-title :as titles]
             [tapalakbot.rich-budget :as budget]
             [tapalakbot.result-order :as result-order]))
 
@@ -82,50 +83,28 @@
   (when-let [summary (selection-summary-text opts)]
     (str "<details><summary>Как отбирали</summary><p>" (escape-html summary) "</p></details>")))
 
-(defn- quantity-field? [s]
-  ;; A whole catalogue value, e.g. «128 ГБ» or «память 64 ГБ».
-  (re-matches #"(?:\p{L}+ )?\d+(?:[.,]\d+)? ?[\p{L}%\"]+" s))
-
-(defn- compact-field? [s]
-  (or (quantity-field? s)
-      (re-matches #"\p{Lu}[\p{L}\d/-]*(?: \d[\p{L}\d-]*)?" s)))
-
-(defn- shared-subject [rows]
-  ;; Commas alone are not proof of an attribute list. Only lift whole compact
-  ;; fields at a quantity boundary, never a clause such as «но не включается».
-  ;; Duplicate listings can have the same suffix, but there must be a real
-  ;; comparison. No case folding, punctuation cleanup or suffix reassembly.
-  (when (and (next rows) (not (apply = (map :title rows))))
-    (let [fields (map :fields rows)
-          common (->> (apply map vector fields)
-                      (take-while #(apply = %))
-                      (mapv first))
-          n (count common)]
-      (when (and (pos? n) (every? #(< n (count %)) fields)
-                 (every? compact-field? common))
-        (let [variants (map #(nth % n) fields)]
-          (when (and (every? compact-field? variants)
-                     (or (quantity-field? (peek common))
-                         (every? quantity-field? variants))
-                     ;; A single prose verb followed by differing durations
-                     ;; is not a model. A lone subject needs an identifier.
-                     (or (> n 1) (re-find #"\p{L}.*\d" (first common))))
-            (str/join ", " common)))))))
-
 (defn- listing-row [comparison-fields number {:keys [result-index url title price currency] :as card}]
-  (let [title (display-title title)]
-    (assoc (brief/project card comparison-fields)
-           :number (or result-index number) :title title :fields (str/split title #", " -1)
-           :amount (format-price price) :unit (when (some? price) (currency-html currency))
-           :href (source-href url))))
+  (let [brief (brief/project card comparison-fields)]
+    (merge brief (titles/project card (display-title title) (:slots brief))
+           {:number (or result-index number) :href (source-href url)
+            :amount (format-price price) :unit (when (some? price) (currency-html currency))})))
 
-(defn- row-html [cut shared-unit layout {:keys [number title amount unit href] :as row}]
+(defn- table-price [amount unit shared-unit]
+  ;; Bind ordinary thousands groups, not the currency: 490 000 / сом.
+  ;; Don't force an arbitrarily wide mixed-currency amount onto a phone.
+  (let [digits (when amount
+                 (if (or shared-unit (<= (count amount) 9))
+                   (str/replace amount \space \u202f)
+                   amount))]
+    (if shared-unit digits (amount-with-unit digits unit))))
+
+(defn- row-html [layout {:keys [number amount unit href] :as row}]
   (str "<tr><td valign=\"top\"><b>" (escape-html number) ".</b>"
        (when (and (= :marked (:condition-key layout)) (get-in row [:guidance :unknown])) "*")
-       " " (linked-title (if cut (subs title cut) title) href)
+       " " (linked-title (titles/label row (:titles layout)) href)
        "</td><td valign=\"top\">" (escape-html (brief/text row layout))
        "</td><td align=\"right\" valign=\"top\">"
-       (if shared-unit (str/replace amount \space \u202f) (amount-with-unit amount unit))
+       (table-price amount unit (:unit layout))
        "</td></tr>"))
 
 (defn result-header
@@ -141,67 +120,61 @@
            (str span (when pool-count (str " из " (escape-html pool-count)))))
          (when sort-mode (str " · " (result-order/mode-label sort-mode))))))
 
-(defn- table-document [rows opts subject unit {:keys [shared-fit? condition-key holes? heading]} body]
+(defn- table-document [rows opts {:keys [shared-fit? condition-key holes? heading titles unit]} body]
   (str "<p>" (result-header (:number (first rows)) (:number (peek rows)) opts)
        (when shared-fit? " · Могут не подойти")
        (case condition-key :all " · У всех: состояние не указано" :marked " · * Состояние не указано" nil)
        (when holes? " · Прочерк — нет данных в параметрах") "</p>"
-       "<table striped>" (when subject (str "<caption>" (escape-html subject) "</caption>"))
+       "<table striped>" (when-let [s (:caption titles)] (str "<caption>" (escape-html s) "</caption>"))
        "<tr><th align=\"left\">Вариант</th><th align=\"left\">" (escape-html heading)
        "</th><th align=\"right\">"
        (or unit "Цена") "</th></tr>" body "</table>"))
 
-(defn- common-unit [rows]
-  (let [unit (:unit (first rows))]
-    (when (and unit (every? #(= unit (:unit %)) (next rows))) unit)))
+(defn- layout-by-count [rows group]
+  (let [brief-at (brief/layout-by-count rows group)
+        unit (:unit (first rows))
+        uniform (when unit (count (take-while #(= unit (:unit %)) rows)))]
+    (fn [n]
+      (assoc (brief-at n)
+             :unit (when (and uniform (<= n uniform)) unit)
+             :titles (titles/layout (subvec rows 0 n))))))
 
 (defn- page-body [rows opts layout]
   (if (seq rows)
-    (let [subject (shared-subject rows)
-          cut (when subject (+ 2 (count subject)))
-          unit (common-unit rows)]
-      (table-document rows opts subject unit layout (str/join (map #(row-html cut unit layout %) rows))))
+    (table-document rows opts layout (str/join (map #(row-html layout %) rows)))
     "<p>Подходящих вариантов не подтверждено.</p>"))
 
 (defn- out-of-room! [n]
   (throw (ex-info "Listings exceed Rich Message budget" {:count n})))
 
-(defn- room-by-count [room rows unit layout]
+(defn- room-by-count [room rows layout]
   (vec (reductions budget/minus room
-                   (map #(budget/cost (row-html nil unit layout %)) rows))))
+                   (map #(budget/cost (row-html layout %)) rows))))
 
-(defn- fitting-count [rows opts room layout-at]
-  ;; A longer prefix can fit when it introduces a title caption or shares a
-  ;; warning. Test largest first. Reprice rows only when their representation
-  ;; changes (currency, first evidence for ≤4 fields, or a page warning key).
-  (let [first-unit (:unit (first rows))
-        uniform (if first-unit (count (take-while #(= first-unit (:unit %)) rows)) 0)]
+(defn- fitting-page [rows opts room]
+  ;; Page styles need not be monotonic in size. Test largest first and reuse
+  ;; cumulative row costs as long as the labels, values and warnings agree.
+  (let [layout-at (layout-by-count rows (:result-group opts))]
     (loop [n (count rows) previous nil costs nil]
       (when (zero? n) (out-of-room! 1))
       (let [page (subvec rows 0 n)
             layout (layout-at n)
-            unit (when (<= n uniform) first-unit)
-            shape [unit (:indices layout) (:shared-fit? layout) (:condition-key layout)]
-            costs (if (= previous shape) costs (room-by-count room page unit layout))
-            [bytes tags] (nth costs n)]
-        (if (neg? tags)
-          (recur (dec n) shape costs)
-          (let [subject (shared-subject page)
-                saved (if subject (* n (first (budget/cost (str (escape-html subject) ", ")))) 0)
-                frame (table-document page opts subject unit layout "")]
-            (if (budget/fits? [(+ bytes saved) tags] (budget/cost frame))
-              n
-              (recur (dec n) shape costs))))))))
+            shape (dissoc layout :holes? :heading)
+            costs (if (= previous shape) costs (room-by-count room page layout))
+            remaining (nth costs n)]
+        (if (budget/fits? remaining (budget/cost (table-document page opts layout "")))
+          [n layout]
+          (recur (dec n) shape costs))))))
 
 (defn- possible-rows [cards start room comparison-fields]
-  ;; A later row can change the shared brief key, title caption and currency,
-  ;; but cannot remove any row's last title field, link or basic table tags.
+  ;; The last ordinary comma-field survives prefix lifting. A template's
+  ;; last atom can move into the caption or the brief, so only bound its link.
   (loop [rows [] room room]
     (let [i (count rows)]
       (if (= i (count cards))
         rows
         (let [row (listing-row comparison-fields (+ start i) (nth cards i))
-              [bytes tags] (budget/cost (linked-title (peek (:fields row)) (:href row)))
+              [bytes tags] (budget/cost (linked-title (or (peek (:fields row)) "") (:href row)))
               ;; Every row also has tr, three td and a bold number, even
               ;; when its whole title prefix and price unit are shared.
               remaining (budget/minus room [bytes (+ tags 5)])]
@@ -221,10 +194,9 @@
         details (selection-details opts)
         room (budget/minus budget/limit (budget/cost (str (:prefix-html opts) details)))
         rows (possible-rows cards (or (:group-start opts) 1) room (facts/comparison-fields (:compare-by opts)))
-        layout-at (brief/layout-by-count rows (:result-group opts))
-        n (if (seq rows) (fitting-count rows opts room layout-at) 0)]
+        [n layout] (if (seq rows) (fitting-page rows opts room) [0 nil])]
     {:cards (subvec cards 0 n)
-     :content (checked-document (subvec rows 0 n) opts details (layout-at n))}))
+     :content (checked-document (subvec rows 0 n) opts details layout)}))
 
 (defn render-results-rich
   "Render exactly the supplied cards or fail. Trusted :prefix-html counts toward the budget."
@@ -233,7 +205,7 @@
    (let [start (or (:group-start opts) 1)
          fields (facts/comparison-fields (:compare-by opts))
          rows (into [] (map-indexed #(listing-row fields (+ start %1) %2)) cards)
-         layout ((brief/layout-by-count rows (:result-group opts)) (count rows))]
+         layout ((layout-by-count rows (:result-group opts)) (count rows))]
      (checked-document rows opts (selection-details opts) layout))))
 
 (defn render-welcome

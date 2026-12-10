@@ -51,7 +51,7 @@
     (is (= 1 (count (re-seq #"<table\b" html))))
     (is (str/starts-with? html "<p>6–7 из 42 · Цена ↓</p>"))
     (is (every? #(str/includes? table %) ["6." "7." "Планшет &lt;A&gt; &amp; B"
-                                           "120.50 USD" "8 000 сом" "128 ГБ"
+                                           "120.50 USD" "8\u202f000 сом" "128 ГБ"
                                            "повреждение" "Неясно, подойдёт ли"]))
     (is (not (re-find #"<img\b|img\.example|Фотоэтикетка|Длинный разбор|10340" table)))
     (is (re-find #">Вариант</th><th[^>]*>Кратко</th><th[^>]*>Цена</th>" table))
@@ -81,7 +81,7 @@
 (deftest missing-values-are-not-invented
   (let [html (r/render-results-rich [{:price 1000 :currency nil :url "javascript:alert(1)"}
                                      {:title "Б" :price nil :price-kgs 18000}])]
-    (is (str/includes? html "1 000 валюта не указана"))
+    (is (str/includes? html "1\u202f000 валюта не указана"))
     (is (str/includes? html "Цена не указана"))
     (is (not (re-find #"KGS|сом|<a\b|18 000|<details\b" html)))))
 

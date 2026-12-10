@@ -176,3 +176,35 @@
     (is (= (render/render-results-rich pair opts) (:content fitted)))
     (is (str/includes? (:content fitted) "У всех: состояние не указано"))
     (is (thrown? clojure.lang.ExceptionInfo (render/render-results-rich cards opts)))))
+
+(deftest title-attributes-are-either-local-or-shared-by-the-entire-page
+  (let [car (fn [model year engine fuel]
+              {:title (str "Toyota " model ": " year " г., " engine " л, Автомат, " fuel ", Седан")
+               :model model :params {"Год" year "Коробка передач" "Автомат"}
+               :url (str "https://lalafo.kg/ad/" year)})
+        a (car "Camry" 2002 "2.4" "Бензин")
+        b (car "Camry" 2004 "3" "Газ-бензин (ГБО)")
+        other (car "Windom" 2005 "3.3" "Газ")
+        prose {:title "Toyota Camry: 2006 г., но мотор не работает" :model "Camry"}
+        opts {:compare-by ["Год" "КПП"]}
+        pair (render/render-results-rich [a b] opts)
+        mixed (render/render-results-rich [a b other prose] opts)]
+    (is (= 1 (count (re-seq #"Toyota Camry" pair))))
+    (is (= 1 (count (re-seq #"Седан" pair))))
+    (is (str/includes? pair "<caption>Toyota Camry · У всех: Седан</caption>"))
+    (is (str/includes? pair "href=\"https://lalafo.kg/ad/2002\">2.4 л, Бензин</a></td><td valign=\"top\">2002 · Автомат</td>"))
+    (is (str/includes? pair "href=\"https://lalafo.kg/ad/2004\">3 л, Газ-бензин (ГБО)</a>"))
+    (is (not (str/includes? mixed "<caption>")))
+    (is (str/includes? mixed ">Toyota Windom: 3.3 л, Газ, Седан</a>"))
+    (is (str/includes? mixed (:title prose)))
+    (is (str/includes? (render/render-card a ["Год" "Коробка передач"]) (:title a)))))
+
+(deftest fully-represented-titles-still-have-a-meaningful-source-link
+  (let [card {:title "Toyota Camry: 2004 г." :model "Camry" :params {"Год" 2004}
+              :url "https://lalafo.kg/ad/first"}
+        html (render/render-results-rich [card (assoc card :url "https://lalafo.kg/ad/second")]
+                                         {:compare-by ["Год"]})]
+    (is (= ["first" "second"]
+           (mapv second (re-seq #"href=\"https://lalafo.kg/ad/(\w+)\">Toyota Camry</a></td><td[^>]*>2004</td>"
+                                html))))
+    (is (not (str/includes? html "<caption>")))))
