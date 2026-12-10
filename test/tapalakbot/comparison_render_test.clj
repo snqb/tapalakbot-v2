@@ -24,8 +24,12 @@
     (doseq [mode [:rich :legacy]]
       (let [body (:content (pages/page [card] mode context 0))]
         (is (str/includes? body (str "Есть повреждение или неисправность · Проверить до оплаты · Неясно, подойдёт ли · "
-                                     "«Включается. Но без кабеля не работает.» · "
-                                     "ОЗУ: 8 ГБ · Процессор: Intel Core i3 · Накопитель: 256 ГБ")))
+                                     "«Включается. Но без кабеля не работает.»"
+                                     (if (= :rich mode)
+                                       "; 8 ГБ · Intel Core i3 · 256 ГБ"
+                                       " · ОЗУ: 8 ГБ · Процессор: Intel Core i3 · Накопитель: 256 ГБ"))))
+        (when (= :rich mode)
+          (is (str/includes? body "<th align=\"left\">ОЗУ · Процессор · Накопитель</th>")))
         (is (str/includes? body "href=\"https://lalafo.kg/ad/1?a=1&amp;b=2\">Lenovo &amp; Co</a>"))
         (is (re-find #"32[  ]990" body))
         (is (not (re-find #"Офисный|Видеокарта|ГБ ГБ" body)))))
@@ -41,7 +45,7 @@
     (is (= "SSD: нет данных в параметрах" (show ["SSD"])))
     (is (nil? (show ["Точно 128 ГБ" "Несуществующая метка"])))
     (is (str/includes? (render/render-results-rich [card] {:compare-by ["RAM"]})
-                       "Ноутбук с 64 ГБ</td><td valign=\"top\">ОЗУ: нет данных в параметрах</td>"))))
+                       "Ноутбук с 64 ГБ</td><td valign=\"top\">—</td>"))))
 
 (deftest source-label-units-and-per-field-detail-precedence
   (let [plan (facts/comparison-fields ["Mileage" "Объем двигателя" "Год выпуска" "КПП"])
@@ -61,7 +65,8 @@
   (let [name "Материал & отделка" plan (facts/comparison-fields ["материал  & ОТДЕЛКА"])
         card {:title "Стул" :params [{:label name :values [{:name "Дуб"} {:name "Лён & хлопок"}]}]}
         show #(render/render-results-rich [%] {:compare-by plan})]
-    (is (str/includes? (show card) "Материал &amp; отделка: Дуб, Лён &amp; хлопок"))
+    (is (str/includes? (show card) "<th align=\"left\">Материал &amp; отделка</th>"))
+    (is (str/includes? (show card) "<td valign=\"top\">Дуб, Лён &amp; хлопок</td>"))
     (is (false? (facts/missing-comparison-fields? card plan)))
     (is (true? (facts/missing-comparison-fields? {:params {"Материал" "Кожа"}} plan)))
     (doseq [bad [nil "tg://user?id=123" "<b>bad</b>" "" {:id 500} (apply str (repeat 80 "я"))]]
@@ -83,7 +88,10 @@
           (store/bind-result-message! owner cursor-id 7 mode (:cards first-page) (:content first-page))
           (store/complete-result-delivery! owner cursor-id)
           (let [{:keys [content]} (store/prepare-result-view! owner cursor-id 7 {:sort :price-desc})]
-            (is (re-find #"(?s)1\.</b> Стол Б.*?Материал: Орех.*?2\.</b> Стол А.*?Материал: Ясень" content))
+            (is (re-find (if (= mode :rich)
+                           #"(?s)>Материал</th>.*?1\.</b> Стол Б</td><td[^>]*>Орех</td>.*?2\.</b> Стол А</td><td[^>]*>Ясень</td>"
+                           #"(?s)1\.</b> Стол Б.*?Материал: Орех.*?2\.</b> Стол А.*?Материал: Ясень")
+                         content))
             (is (not (str/includes? content "Жёлтый")))))
         (finally (swap! store/result-pools dissoc cursor-id))))))
 
@@ -96,4 +104,75 @@
         page (pages/page cards :rich opts 0)]
     (is (= pair (:cards page)))
     (is (= (render/render-results-rich pair opts) (:content page)))
+    (is (thrown? clojure.lang.ExceptionInfo (render/render-results-rich cards opts)))))
+
+(deftest sparse-fields-have-trustworthy-positions
+  (let [cards [{:title "A" :params {"Накопитель" "64" "Материал" "Сталь · алюминий"}}
+               {:title "B" :params {"ОЗУ" "64" "Материал" "—"}}
+               {:title "C"}]
+        html (render/render-results-rich cards {:compare-by ["RAM" "Несуществующая метка" "Материал" "Storage"]})]
+    (is (str/includes? html "<th align=\"left\">ОЗУ · Материал · Накопитель</th>"))
+    (is (not (str/includes? (str/lower-case html) "несуществующая")))
+    (is (str/includes? html " A</td><td valign=\"top\">— · «Сталь · алюминий» · 64</td>"))
+    (is (str/includes? html " B</td><td valign=\"top\">64 · «—» · —</td>"))
+    (is (str/includes? html " C</td><td valign=\"top\">—</td>"))
+    (is (= 1 (count (re-seq #"нет данных в параметрах" html))))))
+
+(deftest a-group-heading-does-not-establish-every-rows-warning
+  (let [ctx {:result-group :possible :compare-by ["RAM"]}
+        card {:params {"ОЗУ" "8 ГБ"} :decision {:fit :possible :condition :damaged}}
+        same (render/render-results-rich [card card] ctx)
+        mixed (render/render-results-rich [card (dissoc card :decision)] ctx)]
+    (is (= 1 (count (re-seq #"Могут не подойти" same))))
+    (is (= 2 (count (re-seq #">Есть повреждение или неисправность; 8 ГБ</td>" same))))
+    (is (not (str/includes? mixed "Могут не подойти")))
+    (is (str/includes? mixed ">Есть повреждение или неисправность · Неясно, подойдёт ли; 8 ГБ</td>"))
+    (is (str/includes? mixed ">8 ГБ</td>"))))
+
+(deftest hidden-later-row-cannot-supply-the-page-key
+  (let [cards [{:title "A" :params {"Накопитель" 128}}
+               {:title "B" :params {"ОЗУ" 8}}
+               {:title "C" :params {"Материал & цвет" "Дуб"}}]
+        pair (subvec cards 0 2)
+        ctx {:compare-by ["RAM" "Материал & цвет" "Storage"]}
+        bytes (alength (.getBytes (render/render-results-rich pair ctx) "UTF-8"))
+        opts (assoc ctx :prefix-html (apply str (repeat (- 32767 bytes) \x)))
+        {:keys [cards content]} (pages/page cards :rich opts 0)]
+    (is (= pair cards))
+    (is (= 32767 (alength (.getBytes content "UTF-8"))))
+    (is (= (render/render-results-rich pair opts) content))
+    (is (not (str/includes? content "Материал")))))
+
+(deftest numbered-condition-key-preserves-who-and-what-is-unknown
+  (let [ctx {:compare-by ["Год"] :group-start 12}
+        unknown {:title "A" :decision {:condition :unknown} :params {"Год" 2002}}
+        known {:title "B" :decision {:condition :used} :params {"Год" 2005}}
+        damaged {:title "C" :condition "unknown" :desc "Работает только от сети."
+                 :decision {:condition :damaged :risk :suspicious} :params {"Год" 2004}}
+        cards [unknown known damaged]
+        mixed (render/render-results-rich cards ctx)
+        all (render/render-results-rich [unknown damaged] ctx)
+        once (render/render-results-rich [unknown known] ctx)]
+    (is (= 1 (count (re-seq #"\* Состояние не указано" mixed))))
+    (is (= ["12" "14"] (mapv second (re-seq #"<b>(\d+)\.</b>\*" mixed))))
+    (is (str/includes? mixed "Есть повреждение или неисправность · Проверить до оплаты · «Работает только от сети.»; 2004"))
+    (is (str/includes? all "У всех: состояние не указано"))
+    (is (not (str/includes? all "</b>*")))
+    (is (str/includes? once ">Состояние не указано; 2002</td>"))
+    (is (not (str/includes? once "</b>*")))
+    (doseq [plain [(render/render-results-rich cards) (:content (pages/page cards :legacy ctx 0))]]
+      (is (= 2 (count (re-seq #"Состояние не указано" plain))))
+      (is (not (str/includes? plain "</b>*"))))))
+
+(deftest a-hidden-known-row-does-not-mark-an-entirely-unknown-page
+  (let [u {:title "A" :decision {:condition :unknown} :params {"Год" 2002}}
+        cards [u u (dissoc u :decision)]
+        ctx {:compare-by ["Год"]}
+        pair (subvec cards 0 2)
+        bytes (alength (.getBytes (render/render-results-rich pair ctx) "UTF-8"))
+        opts (assoc ctx :prefix-html (apply str (repeat (- 32767 bytes) \x)))
+        fitted (pages/page cards :rich opts 0)]
+    (is (= pair (:cards fitted)))
+    (is (= (render/render-results-rich pair opts) (:content fitted)))
+    (is (str/includes? (:content fitted) "У всех: состояние не указано"))
     (is (thrown? clojure.lang.ExceptionInfo (render/render-results-rich cards opts)))))

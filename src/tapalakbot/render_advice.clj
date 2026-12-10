@@ -121,10 +121,10 @@
           (some #(when (re-find qualification %) (quoted-statement % title-fields))
                 (seller-blocks source)))))))
 
-(defn nuance
-  "One comparison note. Safety and uncertainty take precedence over a positive
-   condition or feature; unrelated generated recommendations are never excerpts."
-  [{:keys [condition decision title] :as card} comparison-fields]
+(defn guidance
+  "Project exact source qualifications and closed selector warnings separately
+   so moving one warning into a native table key cannot consume another."
+  [{:keys [condition decision title] :as card} comparing?]
   (let [raw (source-condition condition)
         typed (some-> (:condition decision) name)
         state (or raw (conditions typed))
@@ -144,19 +144,32 @@
         uncertain? (or (= "possible" (some-> (:fit decision) name))
                        (= risk "missing")
                        (#{"weak" "missing"} (some-> (:evidence decision) name)))
-        warnings (keep identity [free-condition (when damaged? damage) (when unknown? unknown)
-                                 caution (when uncertain? "Неясно, подойдёт ли")])
         title-fields (into #{(str/lower-case (str title))}
                            (map #(-> % str/trim str/lower-case))
                            (str/split (str title) #","))
-        details (if (seq comparison-fields)
-                  [(seller-caveat card title-fields) (facts/comparison-brief card comparison-fields)]
-                  [(or (short-fact card title-fields) (seller-note card title-fields))])
-        notes (seq (concat warnings (keep identity details)))]
-    (if notes
-      (str/join " · " notes)
-      ;; Never restate «Новое» as an unqualified positive after a seller's
-      ;; «почти новое» or «не новое». This rule does not suppress warnings.
-      (when (and state (not (str/includes? (str/lower-case (str title))
-                                          (str/lower-case state))))
-        state))))
+        detail (if comparing?
+                 (seller-caveat card title-fields)
+                 (or (short-fact card title-fields) (seller-note card title-fields)))]
+    {:source free-condition :damage (when damaged? damage) :unknown (when unknown? unknown)
+     :caution caution :fit (when uncertain? "Неясно, подойдёт ли") :detail detail
+     ;; Don't restate «Новое» after the seller's «почти новое» or «не новое».
+     :fallback (when (and state (not (str/includes? (str/lower-case (str title))
+                                                    (str/lower-case state))))
+                 state)}))
+
+(defn note-lead
+  "Local warnings in priority order. A shared or numbered warning is already
+   visible on the same page; never replace it with a benign fallback."
+  [{:keys [source damage unknown caution fit detail fallback]} has-facts?
+   {:keys [condition-key shared-fit?]}]
+  (if-let [parts (seq (keep identity [source damage (when-not condition-key unknown)
+                                      caution (when-not shared-fit? fit) detail]))]
+    (str/join " · " parts)
+    (when-not (or unknown fit has-facts?) fallback)))
+
+(defn nuance
+  "Standalone note for legacy cards and tables without a comparison plan."
+  [card comparison-fields]
+  (let [values (facts/comparison-brief card comparison-fields)
+        lead (note-lead (guidance card (seq comparison-fields)) values nil)]
+    (if (and lead values) (str lead " · " values) (or lead values))))

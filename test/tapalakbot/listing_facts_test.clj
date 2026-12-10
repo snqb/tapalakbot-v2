@@ -46,3 +46,43 @@
           "Есть педаль"]
          (facts/description-points
           {:desc "Машину покупала для учёбы. Работает без проблем.\n- Есть педаль\n+996 555 123 456\nhttps://example.com\n<b>тег</b>"}))))
+
+(deftest comparison-slots-preserve-order-and-provenance
+  (let [fields (facts/comparison-fields ["Год" "Цвет салона" "Пробег" "Выдумка"])
+        card {:comparison-params [{"name" "Год выпуска" "value" "2021"}
+                                  {"name" "Цвет салона" "value" "чёрный: кожа & ткань"}]
+              :params [{"name" "Год" "value" "2018"}
+                       {"name" "Цвет салона" "value" "белый"}
+                       {"name" "Пробег (км.)" "value" "123000"}]}]
+    (is (= [{:label "Год" :value "2021"}
+            {:label "Цвет салона" :value "чёрный: кожа & ткань"}
+            {:label "Пробег" :value "123000 км"}
+            {:label nil :value nil}]
+           (facts/comparison-slots card fields)))
+    (is (= "Год: 2021 · Цвет салона: чёрный: кожа & ткань · Пробег: 123000 км"
+           (facts/comparison-brief card fields)))
+    (is (facts/missing-comparison-fields? card fields))))
+
+(deftest comparison-slots-keep-missing-middle-and-trailing-fields
+  (let [fields (facts/comparison-fields ["Год" "Пробег" "Топливо" "Цвет"])
+        card {:params [{"name" "Год" "value" "2020"}
+                       {"name" "Топливо" "value" "Бензин"}]}]
+    (is (= [{:label "Год" :value "2020"}
+            {:label "Пробег" :value nil}
+            {:label "Топливо" :value "Бензин"}
+            {:label nil :value nil}]
+           (facts/comparison-slots card fields)))
+    (is (= "Год: 2020 · Топливо: Бензин" (facts/comparison-brief card fields)))
+    (is (facts/missing-comparison-fields? card fields))))
+
+(deftest comparison-slots-reject-incomplete-values
+  (let [fields (facts/comparison-fields ["Пробег" "Материал" "Цвет"])
+        card {:comparison-params [{"name" "Пробег" "value" ["120" "https://example.com"]}
+                                  {"name" "Материал" "value" ["Кожа" "https://example.com"]}
+                                  {"name" "Цвет" "value" (apply str (repeat 73 "а"))}]
+              :params [{"name" "Пробег" "value" "130 км"}]}]
+    (is (= [{:label "Пробег" :value "130 км"}
+            {:label nil :value nil}
+            {:label nil :value nil}]
+           (facts/comparison-slots card fields)))
+    (is (= "Пробег: 130 км" (facts/comparison-brief card fields)))))

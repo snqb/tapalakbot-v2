@@ -194,16 +194,16 @@
               (reduced nil)))
           nil (distinct values)))
 
-(defn- parameter-brief [name entries]
+(defn- parameter-slot [name entries]
   (let [label (if (contains? comparison-aliases name) name (text (ffirst entries)))
         values (mapcat (fn [[label raw unit]]
                          (map #(labeled-value label (comparison-value % unit))
                               (values-text raw comparison-value)))
                        entries)]
     (when-let [complete (join-complete values)]
-      (str label ": " complete))))
+      {:label label :value complete})))
 
-(defn- source-briefs [params wanted]
+(defn- source-slots [params wanted]
   (let [grouped (reduce (fn [m [label raw unit]]
                           (let [label (if (keyword? label) (name label) label)]
                             (if-let [field-name (wanted (comparison-name label))]
@@ -211,32 +211,44 @@
                               m)))
                         {} (parameter-entries params))]
     (reduce-kv (fn [m field-name entries]
-                 (if-let [brief (parameter-brief field-name entries)]
-                   (assoc m field-name brief) m))
+                 (if-let [slot (parameter-slot field-name entries)]
+                   (assoc m field-name slot) m))
                {} grouped)))
 
-(defn- resolved-briefs [card fields]
+(defn- resolved-slots [card fields]
   (let [wanted (set fields)
         detail (when-let [params (field card :comparison-params)]
-                 (source-briefs params wanted))
+                 (source-slots params wanted))
         missing (reduce disj wanted (keys detail))
-        feed (when (seq missing) (source-briefs (field card :params) missing))]
+        feed (when (seq missing) (source-slots (field card :params) missing))]
     (mapv #(or (get detail %) (get feed %)) fields)))
+
+(defn comparison-slots
+  "Return one ordered source-backed slot per normalized field. Missing known
+   fields retain their canonical label; unverified names never become copy."
+  [card fields]
+  (mapv (fn [field slot]
+          (or slot {:label (when (contains? comparison-aliases field) field)
+                    :value nil}))
+        fields (resolved-slots card fields)))
 
 (defn missing-comparison-fields?
   "Does this card lack a complete displayable parameter for any planned field?"
   [card fields]
-  (boolean (and (seq fields) (some nil? (resolved-briefs card fields)))))
+  (boolean (and (seq fields) (some nil? (resolved-slots card fields)))))
 
 (defn comparison-brief
   "Return ordered whole facts from this card's params, never its prose. Only
    the primary known field gets a missing marker, in server-owned language."
   [card fields]
   (when (seq fields)
-    (let [briefs (resolved-briefs card fields)
+    (let [slots (resolved-slots card fields)
           primary (first fields)
-          entries (if (and (nil? (first briefs)) (contains? comparison-aliases primary))
-                    (assoc briefs 0 (str primary ": нет данных в параметрах"))
-                    briefs)]
+          entries (map-indexed (fn [index slot]
+                                 (cond
+                                   slot (str (:label slot) ": " (:value slot))
+                                   (and (zero? index) (contains? comparison-aliases primary))
+                                   (str primary ": нет данных в параметрах")))
+                               slots)]
       (when-let [present (seq (keep identity entries))]
         (str/join " · " present)))))
