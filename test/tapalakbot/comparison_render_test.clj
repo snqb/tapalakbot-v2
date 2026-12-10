@@ -116,7 +116,7 @@
     (is (str/includes? html " A</td><td valign=\"top\">— · «Сталь · алюминий» · 64</td>"))
     (is (str/includes? html " B</td><td valign=\"top\">64 · «—» · —</td>"))
     (is (str/includes? html " C</td><td valign=\"top\">—</td>"))
-    (is (= 1 (count (re-seq #"нет данных в параметрах" html))))))
+    (is (str/includes? html "— нет данных"))))
 
 (deftest a-group-heading-does-not-establish-every-rows-warning
   (let [ctx {:result-group :possible :compare-by ["RAM"]}
@@ -124,10 +124,11 @@
         same (render/render-results-rich [card card] ctx)
         mixed (render/render-results-rich [card (dissoc card :decision)] ctx)]
     (is (= 1 (count (re-seq #"Могут не подойти" same))))
-    (is (= 2 (count (re-seq #">Есть повреждение или неисправность; 8 ГБ</td>" same))))
+    (is (= 2 (count (re-seq #"<br/>Есть повреждение или неисправность</td>" same))))
     (is (not (str/includes? mixed "Могут не подойти")))
-    (is (str/includes? mixed ">Есть повреждение или неисправность · Неясно, подойдёт ли; 8 ГБ</td>"))
-    (is (str/includes? mixed ">8 ГБ</td>"))))
+    (is (str/includes? mixed "<br/>Есть повреждение или неисправность · Неясно, подойдёт ли</td>"))
+    (is (= 1 (count (re-seq #"8 ГБ" mixed))))
+    (is (str/includes? mixed "<b>2.</b> Объявление</td>"))))
 
 (deftest hidden-later-row-cannot-supply-the-page-key
   (let [cards [{:title "A" :params {"Накопитель" 128}}
@@ -174,7 +175,7 @@
         fitted (pages/page cards :rich opts 0)]
     (is (= pair (:cards fitted)))
     (is (= (render/render-results-rich pair opts) (:content fitted)))
-    (is (str/includes? (:content fitted) "У всех: состояние не указано"))
+    (is (str/includes? (:content fitted) "У обоих: состояние не указано · Год 2002"))
     (is (thrown? clojure.lang.ExceptionInfo (render/render-results-rich cards opts)))))
 
 (deftest title-attributes-are-either-local-or-shared-by-the-entire-page
@@ -191,8 +192,8 @@
         mixed (render/render-results-rich [a b other prose] opts)]
     (is (= 1 (count (re-seq #"Toyota Camry" pair))))
     (is (= 1 (count (re-seq #"Седан" pair))))
-    (is (str/includes? pair "<caption>Toyota Camry · У всех: Седан</caption>"))
-    (is (str/includes? pair "href=\"https://lalafo.kg/ad/2002\">2.4 л, Бензин</a></td><td valign=\"top\">2002 · Автомат</td>"))
+    (is (str/includes? pair "<caption>Toyota Camry · У всех: Седан · Коробка передач Автомат</caption>"))
+    (is (str/includes? pair "href=\"https://lalafo.kg/ad/2002\">2.4 л, Бензин</a></td><td valign=\"top\">2002</td>"))
     (is (str/includes? pair "href=\"https://lalafo.kg/ad/2004\">3 л, Газ-бензин (ГБО)</a>"))
     (is (not (str/includes? mixed "<caption>")))
     (is (str/includes? mixed ">Toyota Windom: 3.3 л, Газ, Седан</a>"))
@@ -205,6 +206,46 @@
         html (render/render-results-rich [card (assoc card :url "https://lalafo.kg/ad/second")]
                                          {:compare-by ["Год"]})]
     (is (= ["first" "second"]
-           (mapv second (re-seq #"href=\"https://lalafo.kg/ad/(\w+)\">Toyota Camry</a></td><td[^>]*>2004</td>"
-                                html))))
-    (is (not (str/includes? html "<caption>")))))
+           (mapv second (re-seq #"href=\"https://lalafo.kg/ad/(\w+)\">Toyota Camry</a>" html))))
+    (is (str/includes? html "<caption>У обоих: Год 2004</caption>"))
+    (is (= 1 (count (re-seq #"2004" html))))))
+
+(deftest all-shared-facts-leave-the-seller-warning-with-its-listing
+  (let [params {"Материал & отделка" "Лён · хлопок" "Кант" "—"}
+        a {:title "Плед А" :url "https://lalafo.kg/ad/1" :price 800 :currency "KGS" :params params}
+        b (assoc a :title "Плед Б" :url "https://lalafo.kg/ad/2" :price 10 :currency "USD"
+                 :desc "Чистый.\nНо без бахромы." :decision {:condition :unknown})
+        plan ["Материал & отделка" "Кант"]
+        html (render/render-results-rich [a b] {:compare-by plan})]
+    (is (str/includes? html "<caption>У обоих: Материал &amp; отделка «Лён · хлопок» · Кант «—»</caption>"))
+    (is (str/includes? html ">Вариант</th><th align=\"right\">Цена</th>"))
+    (is (str/includes? html "<b>1.</b> <a href=\"https://lalafo.kg/ad/1\">Плед А</a></td>"))
+    (is (str/includes? html "<b>2.</b> <a href=\"https://lalafo.kg/ad/2\">Плед Б</a><br/>Состояние не указано · «Чистый. Но без бахромы.»</td>"))
+    (is (every? #(str/includes? html %) [">800 сом</td>" ">10 USD</td>"]))
+    (is (not (str/includes? html "нет данных")))
+    (let [legacy (:content (pages/page [a b] :legacy {:compare-by plan} 0))]
+      (is (= 2 (count (re-seq #"Материал &amp; отделка: Лён · хлопок · Кант: —" legacy))))
+      (is (str/includes? legacy "Состояние не указано · «Чистый. Но без бахромы.»")))))
+
+(deftest differences-keep-their-key-and-zero-is-not-a-hole
+  (let [cards [{:title "A" :params {"Цвет" "Белый" "Год" 0 "Марка" "А"}}
+               {:title "B" :params {"Цвет" "Белый" "Марка" "Б"}}
+               {:title "C" :params {"Цвет" "Белый" "Год" 0}}]
+        html (render/render-results-rich cards {:compare-by ["Цвет" "Год" "Марка"]})]
+    (is (str/includes? html "<caption>У всех: Цвет Белый</caption>"))
+    (is (str/includes? html ">Год · Марка</th>"))
+    (is (every? #(str/includes? html %) [">0 · А</td>" ">— · Б</td>" ">0 · —</td>"]))
+    (is (str/includes? html "— нет данных"))))
+
+(deftest intact-two-column-page-is-not-pruned-at-three-column-capacity
+  (let [cards (mapv (fn [i] {:title (str "A" i) :url (str "https://lalafo.kg/ad/" i)
+                             :params {"Материал" "Дуб"}}) (range 98))
+        opts {:compare-by ["Материал"] :prefix-html "<p>1</p><p>2</p><p>3</p>"}
+        {:keys [content] delivered :cards} (render/result-page cards opts)]
+    (is (= cards delivered))
+    (is (= content (render/render-results-rich cards opts)))
+    ;; The intact page uses the last allowed opening element. Moving one
+    ;; warning below its link adds a real <br/>, so the last listing must wait.
+    (let [warned (assoc-in cards [0 :decision :condition] :unknown)]
+      (is (= (pop warned) (:cards (render/result-page warned opts))))
+      (is (thrown? clojure.lang.ExceptionInfo (render/render-results-rich warned opts))))))

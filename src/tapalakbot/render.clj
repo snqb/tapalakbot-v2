@@ -99,13 +99,16 @@
     (if shared-unit digits (amount-with-unit digits unit))))
 
 (defn- row-html [layout {:keys [number amount unit href] :as row}]
-  (str "<tr><td valign=\"top\"><b>" (escape-html number) ".</b>"
-       (when (and (= :marked (:condition-key layout)) (get-in row [:guidance :unknown])) "*")
-       " " (linked-title (titles/label row (:titles layout)) href)
-       "</td><td valign=\"top\">" (escape-html (brief/text row layout))
-       "</td><td align=\"right\" valign=\"top\">"
-       (table-price amount unit (:unit layout))
-       "</td></tr>"))
+  (let [note (brief/text row layout)]
+    (str "<tr><td valign=\"top\"><b>" (escape-html number) ".</b>"
+         (when (and (= :marked (:condition-key layout)) (get-in row [:guidance :unknown])) "*")
+         " " (linked-title (titles/label row (:titles layout)) href)
+         (if (:heading layout)
+           (str "</td><td valign=\"top\">" (escape-html note))
+           (when note (str "<br/>" (escape-html note))))
+         "</td><td align=\"right\" valign=\"top\">"
+         (table-price amount unit (:unit layout))
+         "</td></tr>")))
 
 (defn result-header
   "Inline HTML shared by Rich and legacy pages. Ranges are global listing numbers;
@@ -120,15 +123,32 @@
            (str span (when pool-count (str " из " (escape-html pool-count)))))
          (when sort-mode (str " · " (result-order/mode-label sort-mode))))))
 
-(defn- table-document [rows opts {:keys [shared-fit? condition-key holes? heading titles unit]} body]
-  (str "<p>" (result-header (:number (first rows)) (:number (peek rows)) opts)
-       (when shared-fit? " · Могут не подойти")
-       (case condition-key :all " · У всех: состояние не указано" :marked " · * Состояние не указано" nil)
-       (when holes? " · Прочерк — нет данных в параметрах") "</p>"
-       "<table striped>" (when-let [s (:caption titles)] (str "<caption>" (escape-html s) "</caption>"))
-       "<tr><th align=\"left\">Вариант</th><th align=\"left\">" (escape-html heading)
-       "</th><th align=\"right\">"
-       (or unit "Цена") "</th></tr>" body "</table>"))
+(defn- table-caption [n titles common-fields shared-unknown?]
+  (let [fields (map (fn [{:keys [label value]}] (str label " " (brief/display-value value))) common-fields)
+        items (if shared-unknown? (cons "состояние не указано" fields) fields)
+        caption (:caption titles)]
+    (if (seq items)
+      (str caption (when caption " · ")
+           ;; A shared catalogue title can already end with «У всех: Седан».
+           (when-not (seq (:shared titles)) (if (= 2 n) "У обоих: " "У всех: "))
+           (str/join " · " items))
+      caption)))
+
+(defn- table-document [rows opts {:keys [shared-fit? condition-key holes? common-fields heading titles unit]} body]
+  (let [shared-unknown? (and (= :all condition-key) (or (seq common-fields) (seq (:shared titles))))]
+    (str "<p>" (result-header (:number (first rows)) (:number (peek rows)) opts)
+         (when shared-fit? " · Могут не подойти")
+         (case condition-key
+           :all (when-not shared-unknown? " · У всех: состояние не указано")
+           :marked " · * Состояние не указано"
+           nil)
+         (when holes? " · — нет данных") "</p>"
+         "<table striped>"
+         (when-let [s (table-caption (count rows) titles common-fields shared-unknown?)]
+           (str "<caption>" (escape-html s) "</caption>"))
+         "<tr><th align=\"left\">Вариант</th>"
+         (when heading (str "<th align=\"left\">" (escape-html heading) "</th>"))
+         "<th align=\"right\">" (or unit "Цена") "</th></tr>" body "</table>")))
 
 (defn- layout-by-count [rows group]
   (let [brief-at (brief/layout-by-count rows group)
@@ -175,9 +195,10 @@
         rows
         (let [row (listing-row comparison-fields (+ start i) (nth cards i))
               [bytes tags] (budget/cost (linked-title (or (peek (:fields row)) "") (:href row)))
-              ;; Every row also has tr, three td and a bold number, even
-              ;; when its whole title prefix and price unit are shared.
-              remaining (budget/minus room [bytes (+ tags 5)])]
+              ;; A later prefix may lift every planned value: tr, two td
+              ;; and the bold number still survive, even then.
+              row-tags (if (seq comparison-fields) 4 5)
+              remaining (budget/minus room [bytes (+ tags row-tags)])]
           (if (every? #(not (neg? %)) remaining)
             (recur (conj rows row) remaining)
             (if (zero? i) (out-of-room! 1) rows)))))))
