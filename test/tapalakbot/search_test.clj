@@ -1,5 +1,6 @@
 (ns tapalakbot.search-test
   (:require [clojure.test :refer [deftest is]]
+            [tapalakbot.budget-fx :as fx]
             [tapalakbot.lalafo :as lalafo]
             [tapalakbot.jev :as jev]
             [tapalakbot.search :as search]))
@@ -113,7 +114,7 @@
             refined (search/search intent {:budget-override? true :price-max 25000})]
         (is (= ["25000" "60000"] (mapv :id (:cards initial))))
         (is (= ["24999" "25000"] (mapv :id (:cards refined))))
-        (is (= "телефон от 128 ГБ\nДействующий бюджет в сомах: до 25000" (:query refined)))))))
+        (is (= "телефон от 128 ГБ\nДействующий бюджет в KGS: до 25000" (:query refined)))))))
 
 (deftest explicit-rejected-ids-never-reenter-semantic-selection
   (let [seen (atom nil)]
@@ -160,3 +161,81 @@
       (is (= :ok (:search-status partial)))
       (is (= [1] (:evaluated-ids partial)))
       (is (= 1 (get-in partial [:collection :failed-queries]))))))
+
+(deftest office-dollar-bounds-use-source-currency-and-follow-pages
+  (let [calls (atom [])
+        seen (atom [])
+        rows [{"id" "rate-10" "title" "Офис" "price" 10 "currency" "USD" "description" "10 долларов за м²"}
+              {"id" "rate-15" "title" "Офис" "price" 15 "currency" "USD" "description" "15 долларов за м²"}
+              {"id" "rate-20" "title" "Офис" "price" 20 "currency" "USD" "description" "20 долларов за м²"}
+              {"id" "kgs" "title" "Офис" "price" 50000 "currency" "KGS"}
+              {"id" "unknown" "title" "Офис" "price" 10}
+              {"id" "high" "title" "Офис" "price" 451 "currency" "USD"}]
+        later (mapv (fn [n] {"id" (str n) "title" "Офис" "price" n "currency" "USD"
+                             "description" (str n " долларов в месяц за весь офис в центре")})
+                    [350 400 450])]
+    (with-redefs [fx/kgs-bounds (fn [_ _ max-price]
+                                  {:price-max (* max-price 87M) :as-of "2026-12-11" :currency "USD"})
+                  lalafo/get-json
+                  (fn [_ _ {:keys [page]}]
+                    (swap! calls conj page)
+                    (case page
+                      1 {"items" (mapv #(assoc % "url" (str "/item/" (get % "id"))) rows)
+                         "_meta" {"hasMore" true}}
+                      2 {"items" (mapv #(assoc % "url" (str "/item/" (get % "id"))) later)}))
+                  jev/select-cards
+                  (fn [_ cards opts]
+                    (swap! seen conj opts)
+                    {:cards (vec (remove #(re-find #"^rate-" (:id %)) cards))})]
+      (doseq [[max-price expected] [[350 ["350"]] [400 ["350" "400"]] [450 ["350" "400" "450"]]]]
+        (let [result (search/search (str "офисное помещение до " max-price "$ Бишкек центр"))]
+          (is (= expected (mapv :id (:cards result))))
+          (is (= "USD" (get-in result [:qb-result :budget-currency])))
+          (is (= 9 (get-in result [:collection :raw])))
+          (is (= 2 (get-in result [:collection :pages])))))
+      (is (= [1 2 1 2 1 2] @calls))
+      (is (= ["USD" "USD" "USD"] (mapv :budget-currency @seen))))))
+
+(deftest persisted-unknown-currency-fails-closed
+  (with-redefs [lalafo/get-json (fn [& _] (throw (AssertionError. "unexpected fetch")))]
+    (doseq [currency [nil "unknown"]]
+      (is (= :unavailable (:search-status
+                           (search/search "офис" {:price-max 400 :budget-override? true
+                                                   :budget-currency currency})))))))
+
+(deftest source-national-price-is-only-a-labelled-kgs-equivalent
+  (let [normalise (requiring-resolve 'tapalakbot.lalafo-collection/normalize-item)
+        comparable (requiring-resolve 'tapalakbot.lalafo-collection/comparable-price)
+        row (normalise {"id" 1 "url" "/item/1" "price" 400 "currency" "USD"
+                        "national_price" {"price" 35000 "currency" {"code" "KGS"}}})]
+    (is (= 400 (comparable row "USD")))
+    (is (= 35000 (comparable row "KGS")))
+    (is (nil? (comparable (normalise {"id" 2 "url" "/item/2" "price" 400 "currency" "USD"
+                                      "national_price" {"price" 35000 "currency" {"code" "EUR"}}})
+                          "KGS")))))
+
+(deftest foreign-budget-converts-only-when-needed-and-fails-open-only-for-native-prices
+  (let [calls (atom 0)
+        rates (atom {:price-min 3050M :price-max 34800M :as-of "2026-12-11" :currency "USD"})
+        rows [{"id" "native" "title" "Офис" "price" 400 "currency" "USD"}
+              {"id" "kgs-low" "title" "Офис" "price" 3049 "currency" "KGS"}
+              {"id" "kgs-min" "title" "Офис" "price" 3050 "currency" "KGS"}
+              {"id" "kgs-max" "title" "Офис" "price" 34800 "currency" "KGS"}
+              {"id" "kgs-high" "title" "Офис" "price" 34801 "currency" "KGS"}]]
+    (with-redefs [fx/kgs-bounds (fn [& _] (swap! calls inc) @rates)
+                  lalafo/get-json (feed rows)
+                  jev/select-cards (fn [_ cards _] {:cards cards})]
+      (let [result (search/search "офис" {:budget-override? true :price-min 35
+                                           :price-max 400 :budget-currency "USD"})]
+        (is (= ["native" "kgs-min" "kgs-max"] (mapv :id (:cards result))))
+        (is (= 1 @calls))
+        (is (= {:price 34800 :currency "KGS" :price-min 3050M :price-max 34800M
+                :as-of "2026-12-11"} (:budget-comparison (last (:cards result))))))
+      (reset! rates nil)
+      (let [result (search/search "офис" {:budget-override? true :price-max 400 :budget-currency "USD"})]
+        (is (= ["native"] (mapv :id (:cards result))))
+        (is (= 4 (get-in result [:collection :fx-unavailable-skipped]))))
+      (with-redefs [lalafo/get-json (feed (rest rows))]
+        (is (= :unavailable (:search-status
+                             (search/search "офис" {:budget-override? true :price-max 400
+                                                     :budget-currency "USD"}))))))))

@@ -10,10 +10,14 @@
       (or (some #(when (= (str city-id) (str (:id %))) (:name %)) locations/cities)
           (str "Город Lalafo #" city-id))))
 
-(defn- budget-label [{:keys [price-min price-max]}]
-  (let [lo (some-> price-min render/format-price) hi (some-> price-max render/format-price)]
-    (cond (and lo hi) (str lo "–" hi " сом")
-          lo (str "от " lo " сом") hi (str "до " hi " сом")
+(defn- budget-label [{:keys [price-min price-max budget-currency] :as spec}]
+  (let [lo (some-> price-min render/format-price)
+        hi (some-> price-max render/format-price)
+        currency (if (contains? spec :budget-currency) budget-currency "KGS")
+        unit (case currency "KGS" "сом" "USD" "$"
+                   (if (string? currency) (tg/escape-html currency) "валюта неизвестна"))]
+    (cond (and lo hi) (str lo "–" hi " " unit)
+          lo (str "от " lo " " unit) hi (str "до " hi " " unit)
           :else "без ограничений")))
 
 (defn- frequency [hours]
@@ -45,7 +49,7 @@
       :budget
       [(str "<b>Какие цены отслеживать?</b>\n"
             (when error? "Не удалось прочитать цену. ")
-            "Напишите цену в сомах: «до 20 000», «от 5 000» или «5 000–20 000».")
+            "Напишите цену: «до 20 000 сом», «до 400 $», «от 5 000» или «5 000–20 000». Без валюты сохраняется текущая.")
        (tg/inline-keyboard [(btn "Без ограничений" "any")] [back btn-cancel])])))
 
 (defn show! [{:keys [chat-id thread-id]} message-id [text keyboard]]

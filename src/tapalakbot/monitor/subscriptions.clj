@@ -44,8 +44,8 @@
                       (into [track-id] params)))))
 
 (defn create-managed-track!
-  [{:keys [user-id chat-id thread-id title queries price-min price-max city-id
-           notify-interval excluded-ids]}
+  [{:keys [user-id chat-id thread-id title queries price-min price-max budget-currency city-id
+           rental-category notify-interval excluded-ids]}
    seed-ids]
   (jdbc/with-transaction [tx (store/get-datasource)]
     (let [same? "user_id = ? AND chat_id = ? AND
@@ -53,26 +53,28 @@
                  title = ? AND queries = ? AND
                  ((price_min = ?) OR (price_min IS NULL AND ? IS NULL)) AND
                  ((price_max = ?) OR (price_max IS NULL AND ? IS NULL)) AND
+                 ((budget_currency = ?) OR (budget_currency IS NULL AND ? IS NULL)) AND
                  ((city_id = ?) OR (city_id IS NULL AND ? IS NULL)) AND
+                 rental_category IS ? AND
                  excluded_ids = ? AND enabled = 1"
           existing (query-one! tx
                                 [(str "SELECT * FROM user_tracks WHERE " same?)
                                  user-id (str chat-id) thread-id thread-id title
                                  (pr-str queries) price-min price-min price-max
-                                 price-max city-id city-id
-                                 (pr-str (vec excluded-ids))])]
+                                 price-max budget-currency budget-currency city-id city-id
+                                 rental-category (pr-str (vec excluded-ids))])]
       (if existing
         {:created? false :track existing}
         (let [row (query-one! tx
                               ["INSERT INTO user_tracks
-                                (user_id, title, queries, price_min, price_max,
+                                (user_id, title, queries, price_min, price_max, budget_currency,
                                  city_id, notify_interval, chat_id, thread_id,
-                                 excluded_ids)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 rental_category, excluded_ids)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 RETURNING *"
                                user-id title (pr-str queries) price-min price-max
-                               city-id notify-interval (str chat-id) thread-id
-                               (pr-str (vec excluded-ids))])]
+                               budget-currency city-id notify-interval (str chat-id) thread-id
+                               rental-category (pr-str (vec excluded-ids))])]
           (doseq [item-id (distinct seed-ids)]
             (query! tx
                     ["INSERT OR IGNORE INTO track_seen_items (track_id, item_id)
@@ -95,23 +97,26 @@
                         (or semantic-changed?
                             (not= (:price_min prior) (:price-min fields))
                             (not= (:price_max prior) (:price-max fields))
+                            (not= (:budget_currency prior) (:budget-currency fields))
+                            (not= (:rental_category prior) (:rental-category fields))
                             (not= (:city_id prior) (:city-id fields))
                             (not= (store/parse-track-excluded-ids (:excluded_ids prior))
                                   (:excluded-ids fields))))
           row (when prior
                 (query-one! tx
                             (into [(str "UPDATE user_tracks SET title = ?,
-                                         queries = ?, price_min = ?, price_max = ?,
-                                         city_id = ?, category_id = ?,
+                                         queries = ?, price_min = ?, price_max = ?, budget_currency = ?,
+                                         city_id = ?, category_id = ?, rental_category = ?,
                                          notify_interval = ?,
                                          excluded_ids = ?,
                                          last_checked_at = CASE WHEN ? THEN NULL ELSE last_checked_at END
                                          WHERE id = ? AND " where
                                          " RETURNING *")
                                    (:title fields) (pr-str (:queries fields))
-                                   (:price-min fields) (:price-max fields)
+                                   (:price-min fields) (:price-max fields) (:budget-currency fields)
                                    (:city-id fields)
                                    (when-not semantic-changed? (:category_id prior))
+                                   (:rental-category fields)
                                    (:notify-interval fields)
                                    (pr-str (vec (:excluded-ids fields)))
                                    (if changed? 1 0) track-id]

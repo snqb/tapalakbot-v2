@@ -2,6 +2,7 @@
   "Conversation-owned tracking service. No model or Telegram concerns belong here."
   (:require [clojure.string :as str]
             [tapalakbot.monitor.store :as store]
+            [tapalakbot.rental-search :as rental]
             [tapalakbot.monitor.subscriptions :as subscriptions]))
 
 (def ^:private actions #{:create :list :update :pause :resume :stop})
@@ -91,12 +92,24 @@
       (throw (ex-info "price-min cannot exceed price-max" {})))
     {:title (str/trim title)
      :queries (mapv str queries)
+     :rental-category (when (contains? rental/categories (:rental-category spec)) (:rental-category spec))
      :price-min (normalize-int min-price)
      :price-max (normalize-int max-price)
+     :budget-currency (if (contains? spec :budget-currency) (:budget-currency spec) "KGS")
      :city-id (normalize-int city-id)
      :notify-interval (normalize-int interval)
      :excluded-ids (normalize-ids (:excluded-ids spec) :excluded-ids)
      :seed-ids (normalize-ids (:seed-ids spec) :seed-ids)}))
+
+(defn- valid-budget-pair? [fields]
+  (or (and (nil? (:price-min fields)) (nil? (:price-max fields)))
+      (and (string? (:budget-currency fields))
+           (re-matches #"[A-Z]{3}" (:budget-currency fields)))))
+
+(defn- require-budget-pair! [fields]
+  (when-not (valid-budget-pair? fields)
+    (throw (ex-info "Уточните валюту бюджета." {})))
+  fields)
 
 (defn- track-result [status row]
   {:status status :track row})
@@ -109,7 +122,14 @@
    :queries (if (contains? spec :queries)
               (:queries spec)
               (store/parse-track-queries (:queries row)))
+   :rental-category (get spec :rental-category
+                         (when (and (= (get spec :title (:title row)) (:title row))
+                                    (or (not (contains? spec :queries))
+                                        (= (:queries spec) (store/parse-track-queries (:queries row)))))
+                           (:rental_category row)))
    :price-min (if (contains? spec :price-min) (:price-min spec) (:price_min row))
+   :budget-currency (if (contains? spec :budget-currency)
+                      (:budget-currency spec) (:budget_currency row))
    :price-max (if (contains? spec :price-max) (:price-max spec) (:price_max row))
    :city-id (if (contains? spec :city-id) (:city-id spec) (:city_id row))
    :notify-interval (if (contains? spec :notify-interval)
@@ -119,11 +139,16 @@
                    (store/parse-track-excluded-ids (:excluded_ids row)))})
 
 (defn- validate-update [row spec]
-  (let [candidate (merged-fields row spec)]
-    (normalized-spec (assoc candidate :seed-ids []))))
+  (let [switch? (and (contains? spec :budget-currency) (not= (:budget-currency spec) (:budget_currency row))
+                     (or (contains? spec :price-min) (contains? spec :price-max)))
+        row (if switch? (dissoc row :price_min :price_max) row)
+        candidate (normalized-spec (assoc (merged-fields row spec) :seed-ids []))]
+    (if (some #(contains? spec %) [:price-min :price-max :budget-currency])
+      (require-budget-pair! candidate)
+      candidate)))
 
 (defn- manage-create [owner spec]
-  (let [fields (normalized-spec spec)
+  (let [fields (require-budget-pair! (normalized-spec spec))
         result (subscriptions/create-managed-track!
                 (assoc fields :user-id (:id owner) :chat-id (:chat-id owner)
                        :thread-id (:thread-id owner))
@@ -161,6 +186,12 @@
     (if (= :invalid (:status owner*))
       owner*
       (try
+        (when (and (contains? spec :budget-currency)
+                   (some? (:budget-currency spec))
+                   (not (and (string? (:budget-currency spec))
+                             (try (java.util.Currency/getInstance (:budget-currency spec)) true
+                                  (catch IllegalArgumentException _ false)))))
+          (throw (ex-info "budget currency must be an uppercase ISO code" {})))
         (if-not (contains? actions action)
           (safe-error "unknown tracking action")
           (case action

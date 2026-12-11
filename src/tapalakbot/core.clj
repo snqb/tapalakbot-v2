@@ -6,6 +6,7 @@
             [tapalakbot.purchase-tools :as purchase]
             [tapalakbot.advice-grounding :as grounding]
             [tapalakbot.search :as search]
+            [tapalakbot.request-budget :as budget]
             [tapalakbot.conversation :as conversation]
             [tapalakbot.listing-facts :as facts]
             [tapalakbot.comparison-view :as comparison]
@@ -42,7 +43,8 @@ continue_after_search=true ставь только если пользовате
 Хотя бы одна формулировка должна быть базовым названием товара или точной моделью.
 Например, для дорожки под стол ищи «беговая дорожка», «дорожка для ходьбы», «walkingpad»,
 а назначение, габариты, состояние и исключения проверит JEV по полному user_want.
-Передавай обе границы бюджета и city_id: null означает отсутствие ограничения.
+Для аренды коммерческого помещения выбери в rental_category подходящую категорию Lalafo. В queries используй разные формулировки продавца: название помещения, синоним и запрос с нужным районом, если он указан. Не придумывай район или адрес. Категория дополняет поиск по словам, а не заменяет его.
+Передавай обе границы бюджета и price_currency в валюте пользователя ($ = USD, сом = KGS). Не конвертируй суммы. Без валюты при уточнении сохрани прежнюю. clear_budget=true только по явной просьбе снять ограничение. Передавай city_id или null.
 Если пользователь добавил или изменил бюджет, назначение, состояние либо другое условие отбора, вызови search с полной обновлённой задачей и new_request=false до нового выбора. Старый пул ещё не проверен по новым условиям; writer не видит цен и не может сам применить бюджет. Сортировка и вопросы о неизменённых карточках нового поиска не требуют.
 Один search уже собирает и проверяет объявления; не повторяй его ради обхода пустого результата или ошибки.
 
@@ -191,19 +193,19 @@ reason — осторожная гипотеза «стоит проверить
                                   (not-any? #(= "user" (get % "role"))
                                             (get (some-> *current-session* deref) "messages")))))
         query (or researched (when standalone? *current-message*) (get args "user_want"))
+        rental-category (get args "rental_category" (:rental-category previous))
         city-id (if (contains? args "city_id")
                   (get args "city_id")
                   (or *user-city-id* (:city-id previous)))
-        budget (or *budget-override*
-                   {:price-min (get args "price_min") :price-max (get args "price_max")})
-        replace-budget? (or (some? *budget-override*)
-                            (contains? args "price_min") (contains? args "price_max"))]
-    (if (str/blank? query)
-      "Нужна полная потребность пользователя в user_want."
+        budget (budget/resolve-options *current-message* query previous args *budget-override*)]
+    (cond
+      (str/blank? query) "Нужна полная потребность пользователя в user_want."
+      (:clarification budget) (:clarification budget)
+      :else
       (let [found (search/search query
                                  (merge budget
                                         {:queries (get args "queries") :city-id city-id
-                                         :budget-override? replace-budget?
+                                         :rental-category rental-category :allow-rental-leads? true
                                          :excluded-ids (:excluded-ids previous)
                                          :status-cb *search-status-cb*}))
             result (-> found
@@ -211,6 +213,7 @@ reason — осторожная гипотеза «стоит проверить
                        (update :cards #(result-order/order-cards % result-order/default-mode)))]
         (conversation/remember-search! *current-session*
                                        {:user-want query :queries (get args "queries")
+                                        :rental-category rental-category
                                         :city-id city-id :new-request new-request?}
                                        result)
         (when *captured-query* (reset! *captured-query* (:query result)))
@@ -337,7 +340,7 @@ reason — осторожная гипотеза «стоит проверить
     :schema purchase/recommendation-schema
     :execute recommend-execute}
    {:name "search"
-    :description "Find listings and finish with the complete checked catalog. Supply up to 3 product names in queries and only the user's actual requirements in user_want. Do not infer features, brands, price or city. Explicit null bounds/city clear those constraints. new_request denotes a new buying task. Set continue_after_search=true ONLY for a requested comparison, photo inspection, recommendation or other action after searching."
+    :description "Find listings and finish with the checked catalog. Supply up to 3 product names in queries and only the user's actual requirements in user_want. Do not infer features, brands, price or city. Keep the user's budget currency; null bounds on a follow-up retain the budget. Set clear_budget=true only when asked to remove it. Null city clears location. new_request denotes a new buying task. Set continue_after_search=true ONLY for a requested comparison, photo inspection, recommendation or other action after searching."
     :schema search/tool-schema
     :execute search-execute}
    {:name "reject_results"
@@ -394,7 +397,7 @@ reason — осторожная гипотеза «стоит проверить
                           *delivery-context* (select-keys opts [:chat-id :thread-id])
                           *budget-override* (when (or (contains? opts :price-min)
                                                      (contains? opts :price-max))
-                                             (select-keys opts [:price-min :price-max]))]
+                                             (select-keys opts [:price-min :price-max :budget-currency]))]
                   (turn/respond! session user-id text
                                  (str system-prompt "\n\n" (pre-hook user-id text session))
                                  tools status-cb (or (:trace-id opts) (str (random-uuid)))))
@@ -476,7 +479,7 @@ reason — осторожная гипотеза «стоит проверить
                     (and (contains? #{:created :existing} status) same-task?))
             (conversation/remember-tracking!
              session (if same-task?
-                       (select-keys origin-spec [:price-min :price-max :city-id :queries :excluded-ids])
+                       (select-keys origin-spec [:price-min :price-max :budget-currency :city-id :queries :excluded-ids])
                        {})
              (when-not (= :stopped status) (:id track))
              (and (not= :stopped status) (= 1 (:enabled track))) false)

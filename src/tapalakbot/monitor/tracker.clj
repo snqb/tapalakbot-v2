@@ -62,8 +62,11 @@
                  {:queries (parse-queries (:queries track) text-query)
                   :price-min (:price_min track)
                   :price-max (:price_max track)
+                  :budget-currency (if (contains? track :budget_currency)
+                                     (:budget_currency track) "KGS")
                   :city-id (:city_id track)
                   :category-id (:category_id track)
+                  :rental-category (:rental_category track)
                   :excluded-ids (prior-excluded-ids track)
                   :budget-override? true}))
 
@@ -101,7 +104,7 @@
 
 
 (def ^:private filter-keys
-  [:title :queries :price_min :price_max :city_id :category_id :excluded_ids :notify_interval])
+  [:title :queries :price_min :price_max :budget_currency :city_id :category_id :rental_category :excluded_ids :notify_interval])
 
 (defn- still-current? [track]
   (let [current (store/get-track (:id track))]

@@ -49,7 +49,7 @@
           (click edited))
         (is (= [[{:id owner :chat-id 145 :thread-id 46} :create
                  {:task-id "t" :queries ["стол"] :title "Стол" :notify-interval 12
-                  :price-min nil :price-max nil :city-id nil :excluded-ids nil :seed-ids [8]}]] @saved))))))
+                  :price-min nil :price-max nil :budget-currency "KGS" :city-id nil :excluded-ids nil :seed-ids [8]}]] @saved))))))
 
 (deftest confirmation-issued-before-expiry-cannot-be-used-afterwards
   (let [clock (atom 100) owner (str (random-uuid))]

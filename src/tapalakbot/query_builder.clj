@@ -21,9 +21,11 @@
 
 (defn extract-price
   "Extract price constraints from natural language text.
-   Returns {:price-min N :price-max N} or nil."
+   Foreign bounds include :budget-currency; an unqualified amount defaults to KGS."
   [text]
-  (:bounds (budget/parse text)))
+  (let [{:keys [bounds budget-currency]} (budget/parse text)]
+    (cond-> bounds (and bounds budget-currency (not= "KGS" budget-currency))
+      (assoc :budget-currency budget-currency))))
 
 ;; ════════════════════════════ PLATFORM DETECTION ════════════════════════════
 
@@ -179,8 +181,8 @@ Rules:
    
    Returns map with:
    - :query — clean search term
-   - :price-min — minimum price in KGS (or nil)
-   - :price-max — maximum price in KGS (or nil)
+   - :price-min / :price-max — bounds in the stated currency (or nil)
+   - :budget-currency — the explicitly stated unit, if any
    - :platforms — always [:lalafo]
    - :is-auto? — true if searching for cars
    - :lalafo-category-id — matched Lalafo category ID (or nil)
@@ -189,17 +191,19 @@ Rules:
    - :raw-text — original input text"
   [text & {:keys [use-llm?] :or {use-llm? true}}]
   (log/info :query-builder-start :text text :use-llm? use-llm?)
-  (let [{clean-query :query price-params :bounds} (budget/parse text)
+  (let [{clean-query :query price-params :bounds :keys [budget-currency mixed-currencies?]} (budget/parse text)
         platform-params (detect-platform text)
         ;; Optional enrichment does not participate in deterministic search.
         llm-params (when use-llm? (enrich-with-llm text))
         final-query (or (:query llm-params) clean-query text)
-        final-price-min (or (:price-min llm-params) (:price-min price-params))
-        final-price-max (or (:price-max llm-params) (:price-max price-params))
+        final-price-min (if price-params (:price-min price-params) (:price-min llm-params))
+        final-price-max (if price-params (:price-max price-params) (:price-max llm-params))
         final-platforms [:lalafo]
         result {:query final-query
                 :price-min final-price-min
                 :price-max final-price-max
+                :budget-currency budget-currency
+                :mixed-currencies? mixed-currencies?
                 :platforms final-platforms
                 :is-auto? (or (:is-auto? llm-params) (:is-auto? platform-params))
                 :is-electronics? (:is-electronics? platform-params)

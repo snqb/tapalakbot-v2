@@ -164,3 +164,98 @@
     (is (= "valid copy" (get-in result ["items" 0 "desc"])))
     (is (false? (get result "truncated")))
     (is (= 3 (get-in result ["stats" "raw"])))))
+
+(deftest discovery-category-finds-rows-missed-by-keywords
+  (let [calls (atom [])
+        category-only (item "office" :title "Помещение в центре"
+                            :price 400 :currency "USD")
+        rows (into [category-only] (map #(item (str "cat-" %)) (range 8)))
+        result (with-redefs [lalafo/build-client (constantly :client)
+                             lalafo/search-page
+                             (fn [_ query & {:keys [category-id page per-page city-id]}]
+                               (swap! calls conj [query category-id page per-page city-id])
+                               (if (nil? query)
+                                 (page-result rows)
+                                 (page-result (mapv #(item (str query "-" %)) (range 8)))))]
+                 (lalafo/collect ["офис" "кабинет" "аренда"]
+                                 {:discovery-category-id 42 :city-id 7
+                                  :candidate-limit 8 :price-max 400
+                                  :budget-currency "USD"}))
+        ids (mapv #(get % "id") (:items result))]
+    (is (= ["office" "офис-0" "cat-0" "кабинет-0"
+            "cat-1" "аренда-0" "cat-2" "офис-1"] ids))
+    (is (= 400 (get-in result [:items 0 "price"])))
+    (is (= #{[nil 42 1 200 7] ["офис" nil 1 200 7]
+             ["кабинет" nil 1 200 7] ["аренда" nil 1 200 7]}
+           (set @calls)))
+    (is (= {:raw 33 :filtered 8 :pages 4 :queries 4
+            :truncated true :failed-queries 0} (:stats result)))))
+
+(deftest discovery-paginates-independently-and-deduplicates
+  (let [calls (atom [])
+        result (with-redefs [lalafo/build-client (constantly :client)
+                             lalafo/search-page
+                             (fn [_ query & {:keys [category-id page]}]
+                               (swap! calls conj [query category-id page])
+                               (case [query page]
+                                 [nil 1] (page-result [(item "shared")] :has-more? true)
+                                 ["q" 1] (page-result [(item "shared")] :has-more? true)
+                                 [nil 2] (page-result [(item "category-only")])
+                                 ["q" 2] (page-result [(item "keyword-only")])))]
+                 (lalafo/collect ["q"] {:discovery-category-id 42}))]
+    (is (= ["shared" "category-only" "keyword-only"]
+           (mapv #(get % "id") (:items result))))
+    (is (= #{[nil 42 1] ["q" nil 1] [nil 42 2] ["q" nil 2]}
+           (set @calls)))
+    (is (= {:raw 3 :filtered 3 :pages 4 :queries 2
+            :truncated false :failed-queries 0} (:stats result)))))
+
+(deftest discovery-failures-and-legacy-category
+  (let [calls (atom [])
+        fail {:ok? false :failed? true :items []}
+        result (with-redefs [lalafo/build-client (constantly :client)
+                             lalafo/search-page
+                             (fn [_ query & {:keys [category-id page]}]
+                               (swap! calls conj [query category-id page])
+                               (if query (page-result [(item "keyword")]) fail))]
+                 (lalafo/collect ["q"] {:category-id 9 :discovery-category-id 42}))]
+    (is (= #{[nil 42 1] ["q" 9 1]} (set @calls)))
+    (is (= ["keyword"] (mapv #(get % "id") (:items result))))
+    (is (= 1 (get-in result [:stats :failed-queries])))
+    (is (= 2 (get-in result [:stats :queries]))))
+  (with-redefs [lalafo/build-client (constantly :client)
+                lalafo/search-page (fn [& _] {:ok? false :failed? true :items []})]
+    (try
+      (lalafo/collect [] {:discovery-category-id 42})
+      (is false "category-only failure must be unavailable")
+      (catch clojure.lang.ExceptionInfo e
+        (is (= :lalafo-fetch-failed (:type (ex-data e))))
+        (is (= 1 (:queries (ex-data e))))))))
+
+(deftest discovery-http-requests-never-send-price-bounds
+  (let [calls (atom [])]
+    (with-redefs [lalafo/build-client (constantly :client)
+                  lalafo/get-json (fn [_ _ params]
+                                    (swap! calls conj params)
+                                    {"items" [] "_meta" {}})]
+      (lalafo/collect ["office"] {:discovery-category-id 42 :city-id 7
+                                  :price-min 10 :price-max 400
+                                  :budget-currency "USD"}))
+    (is (= #{{:expand "url" :page 1 :per-page 200 :city_id 7 :category_id 42}
+             {:expand "url" :page 1 :per-page 200 :city_id 7 :q "office"}}
+           (set @calls)))))
+
+(deftest discovery-kgs-bounds-only-scope-category-http-request
+  (let [calls (atom [])]
+    (with-redefs [lalafo/build-client (constantly :client)
+                  lalafo/get-json (fn [_ _ params]
+                                    (swap! calls conj params)
+                                    {"items" [] "_meta" {}})]
+      (lalafo/collect ["office"] {:discovery-category-id 42 :city-id nil
+                                  :discovery-kgs-bounds {:price-min 1000 :price-max 35000}
+                                  :price-min 10 :price-max 400
+                                  :budget-currency "USD"}))
+    (is (= #{{:expand "url" :page 1 :per-page 200 :category_id 42
+              "price[from]" 1000 "price[to]" 35000}
+             {:expand "url" :page 1 :per-page 200 :q "office"}}
+           (set @calls)))))

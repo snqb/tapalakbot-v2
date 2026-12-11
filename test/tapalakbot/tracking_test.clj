@@ -122,6 +122,19 @@
        (tracking/manage! owner :update {:id id :notify-interval 12})
        (is (= 8 (:category_id (store/get-track id)))))))
 
+(deftest category-discovery-survives-scheduling-not-a-change-of-product
+  (with-db
+    #(let [rental (assoc spec :title "Кабинет" :queries ["кабинет"] :rental-category "Аренда офисов")
+           id (get-in (tracking/manage! owner :create rental) [:track :id])]
+       (is (= :existing (:status (tracking/manage! owner :create rental))))
+       (is (= "Аренда офисов" (:rental_category (store/get-track id))))
+       (tracking/manage! owner :update {:id id :notify-interval 12})
+       (is (= "Аренда офисов" (:rental_category (store/get-track id))))
+       (store/mark-item-rejected! id 10101)
+       (tracking/manage! owner :update {:id id :title "Кресло" :queries ["кресло"]})
+       (is (nil? (:rental_category (store/get-track id))))
+       (is (not (store/seen-item? id 10101))))))
+
 (deftest reopening-retains-managed-row
   (with-db
     #(do
@@ -174,6 +187,7 @@
                                          {:builder-fn rs/as-unqualified-maps}))))
            (let [row (store/get-track 1)]
              (is (= "tg-123" (:user_id row)))
+             (is (= "KGS" (:budget_currency row)))
              (is (contains? row :chat_id))
              (is (contains? row :thread_id))
              (is (contains? row :excluded_ids))

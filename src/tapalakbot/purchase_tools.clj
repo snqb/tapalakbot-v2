@@ -3,12 +3,14 @@
   (:require [clojure.string :as str]
             [tapalakbot.conversation :as conversation]
             [tapalakbot.listing-vision :as vision]
+            [tapalakbot.request-budget :as budget]
             [tapalakbot.purchase-advice :as advice]
             [tapalakbot.purchase-research :as research]))
 
 (def research-schema
   [:map [:query :string] [:user_want :string] [:new_request :boolean]
-   [:price_min [:maybe :int]] [:price_max [:maybe :int]] [:city_id [:maybe :int]]])
+   [:price_min [:maybe :int]] [:price_max [:maybe :int]]
+   [:price_currency {:optional true} [:maybe :string]] [:city_id [:maybe :int]]])
 
 (def evidence-schema
   [:vector :string])
@@ -34,8 +36,8 @@
     (conversation/remember-search!
      session {:user-want (get args "user_want") :queries []
               :city-id (get args "city_id") :new-request true}
-     {:cards [] :qb-result {:price-min (get args "price_min")
-                           :price-max (get args "price_max")}}))
+     {:cards [] :qb-result (budget/resolve-options (get args "user_want") (get args "user_want")
+                                                   nil args nil)}))
   (let [result (research/search (get args "query"))]
     (if-not (= :ok (:status result))
       result

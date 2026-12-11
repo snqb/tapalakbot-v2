@@ -87,7 +87,9 @@
                     (first images))
           price-kgs (or (get item "price_kgs")
                         (get item "priceKgs")
-                        (get item "price_kgs_equivalent"))]
+                        (get item "price_kgs_equivalent")
+                        (when (= "KGS" (get-in item ["national_price" "currency" "code"]))
+                          (get-in item ["national_price" "price"])))]
       (when (and (some? id) url)
         (merge (select-keys item specification-names)
                {"id" id
@@ -96,6 +98,7 @@
          "price" (get item "price")
          "currency" (get item "currency")
          "price_kgs" price-kgs
+         "price_type" (get item "price_type")
          "url" url
          "image" image
          "images" images
@@ -116,8 +119,10 @@
           :when item]
       item)))
 
-(defn- fill-pool [pool pages limit candidate]
-  ;; First valid occurrence owns an ID, even if it is outside the budget.
+(defn- fill-pool [pool pages limit candidate discovery?]
+  ;; Treat the category as one lane and all keywords together as the other.
+  ;; This gives each side half the slots while both have rows, regardless of
+  ;; the number of keyword variants; each keyword still has its own cursor.
   ;; A malformed occurrence must not hide a later valid source record.
   (reduce
    (fn [{:keys [seen items] :as pool} raw]
@@ -132,7 +137,10 @@
                  (update pool :items conj eligible))
                pool))
            pool))))
-   pool (round-robin-items pages)))
+   pool (if (and discovery? (= 0 (:query-index (first pages))) (next pages))
+          (round-robin-items [(first pages)
+                              {:items (round-robin-items (rest pages))}])
+          (round-robin-items pages))))
 
 (defn normalize-currency
   [currency]
@@ -143,8 +151,9 @@
   [value]
   (cond
     (number? value) value
-    (string? value) (try (bigdec (str/replace value #"[ ,]" ""))
-                         (catch NumberFormatException _ nil))
+    (string? value) (let [s (str/trim value)]
+                      (when (re-matches #"\d+(?:\h\d{3})*(?:[.,]\d{1,2})?" s)
+                        (bigdec (-> s (str/replace #"\h" "") (str/replace "," ".")))))
     :else nil))
 
 (defn comparable-price
@@ -207,29 +216,37 @@
            (partition-all 3 requests))))
 
 (defn collect-candidates
-  "Fill up to 200 eligible slots in encounter order. :candidate maps a normalized
-   listing to its eligible value or nil. :excluded-ids are canonical string IDs."
+  "Fill up to 200 eligible slots. With :discovery-category-id, scan a
+   category-only lane and independent keyword lanes, interleaving the category
+   and the round-robin keyword stream 1:1 on each page. The first valid source
+   occurrence owns an ID. :candidate maps a normalized row to a value or nil."
   [queries opts fetch-page]
   (let [limit (min 200 (max 1 (int (or (:candidate-limit opts) 200))))
         max-pages (max 1 (int (or (:max-pages opts) 5)))
         per-page (max 1 (int (or (:per-page opts) 200)))
         candidate (or (:candidate opts) identity)
-        request-opts {:city-id (:city-id opts) :category-id (:category-id opts)
-                      :per-page per-page}]
-    (loop [states (mapv (fn [i q] {:query-index i :query q :page 1 :next? true :visited #{}})
-                        (range) queries)
+        discovery-id (:discovery-category-id opts)
+        request-opts {:city-id (:city-id opts) :per-page per-page}
+        lanes (cond-> (mapv (fn [q] {:query q :category-id (:category-id opts)}) queries)
+                discovery-id (->> (into [{:query nil :category-id discovery-id
+                                          :discovery-kgs-bounds (:discovery-kgs-bounds opts)}])))]
+    (loop [states (mapv (fn [i lane]
+                          (assoc lane :query-index i :page 1 :next? true :visited #{}))
+                        (range) lanes)
            pool {:seen (or (:excluded-ids opts) #{}) :items []}]
       (let [active (filterv :next? states)]
         (if (or (empty? active) (= limit (count (:items pool))))
           {:items (:items pool)
            :raw (count (reduce into #{} (map :visited states)))
            :pages (reduce + 0 (map #(dec (:page %)) states))
+           :queries (count states)
            :failed-queries (count (filter :failed? states))
            :succeeded-queries (count (filter :succeeded? states))
            :truncated (boolean (or (:overflow? pool) (seq active) (some :truncated? states)))}
-          (let [requests (mapv #(merge request-opts (select-keys % [:query-index :query :page])) active)
+          (let [requests (mapv #(merge request-opts (select-keys % [:query-index :query :category-id
+                                                                     :discovery-kgs-bounds :page])) active)
                 pages (fetch-concurrently fetch-page requests)]
             (recur (reduce (fn [ss page]
                              (update ss (:query-index page) advance-query page per-page max-pages))
                            states pages)
-                   (fill-pool pool pages limit candidate))))))))
+                   (fill-pool pool pages limit candidate (some? discovery-id)))))))))

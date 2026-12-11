@@ -80,14 +80,16 @@
 
 (defn- search-page
   "Search one query/page. :failed? distinguishes transport failure from empty results."
-  [client query & {:keys [category-id price-min price-max page per-page] :as opts}]
+  [client query & {:keys [category-id provider-price-min provider-price-max page per-page] :as opts}]
   (let [city-id (option-or-default opts :city-id 103184)
         page (or page 1)
         per-page (or per-page 200)
         params (cond-> {:expand "url" :page page :per-page per-page}
                  query (assoc :q query)
                  category-id (assoc :category_id category-id)
-                 (some? city-id) (assoc :city_id city-id))
+                 (some? city-id) (assoc :city_id city-id)
+                 (some? provider-price-min) (assoc "price[from]" provider-price-min)
+                 (some? provider-price-max) (assoc "price[to]" provider-price-max))
         data (get-json client "search/v3/feed/search" params)]
     (if (and (map? data) (sequential? (get data "items")))
       (let [meta (if (map? (get data "_meta")) (get data "_meta") {})
@@ -141,8 +143,13 @@
 
 
 (defn collect
-  "Return native candidates and scan counters. The provider receives only its
-   search terms and location/category; local bounds never become HTTP filters."
+  "Return native candidates and scan counters. :discovery-category-id adds a
+   category-only lane (no q) alongside the keyword lanes. Replay by calling
+   (collect [\"term\" ...] {:discovery-category-id leaf-id :city-id city-id
+                          :discovery-kgs-bounds {:price-min kgs-min :price-max kgs-max}
+                          :candidate-limit 200}); stats :queries counts lanes.
+   Only the category lane sends optional KGS bounds; legacy :category-id scopes
+   keyword lanes, and legacy local bounds never become HTTP filters."
   [queries {:keys [price-min price-max budget-currency candidate] :as opts}]
   (let [client (build-client)
         project (or candidate identity)
@@ -151,18 +158,20 @@
                     (when (collection/within-budget? row price-min price-max budget-currency)
                       (project row)))
                   project)
-        {:keys [items raw pages succeeded-queries failed-queries truncated]}
+        {:keys [items raw pages queries succeeded-queries failed-queries truncated]}
         (collection/collect-candidates
          queries (assoc opts :candidate qualify)
-         (fn [{:keys [query category-id city-id page per-page]}]
+         (fn [{:keys [query category-id city-id page per-page discovery-kgs-bounds]}]
            (search-page client query :category-id category-id :city-id city-id
+                        :provider-price-min (:price-min discovery-kgs-bounds)
+                        :provider-price-max (:price-max discovery-kgs-bounds)
                         :page page :per-page per-page)))]
-    (when (and (seq queries) (zero? succeeded-queries))
+    (when (and (pos? queries) (zero? succeeded-queries))
       (throw (ex-info "All Lalafo queries failed"
                       {:type :lalafo-fetch-failed :failed-queries failed-queries
-                       :queries (count queries)})))
+                       :queries queries})))
     {:items items
-     :stats {:raw raw :filtered (count items) :pages pages :queries (count queries)
+     :stats {:raw raw :filtered (count items) :pages pages :queries queries
              :truncated truncated :failed-queries failed-queries}}))
 
 (defn search

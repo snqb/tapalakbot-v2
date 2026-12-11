@@ -117,7 +117,7 @@
                                     (merge {:stream-cb stream-cb :city-id city-id
                                             :chat-id chat-id :thread-id thread-id
                                             :search-status-cb status-cb}
-                                           (select-keys message [:price-min :price-max])))
+                                           (select-keys message [:price-min :price-max :budget-currency])))
             query (or (:query result) text)
             sort-mode (or (:sort-mode result) result-order/default-mode)
             pool (result-order/order-cards

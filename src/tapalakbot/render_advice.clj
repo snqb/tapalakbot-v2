@@ -139,6 +139,7 @@
         caution (case risk
                   "suspicious" "Проверить до оплаты"
                   "price_conflict" "Цена или валюта расходится с описанием"
+                  "rental_period_missing" "Уточните, за какой период указана цена"
                   "incompatible" "Не соответствует запросу"
                   nil)
         uncertain? (or (= "possible" (some-> (:fit decision) name))
@@ -152,6 +153,8 @@
                  (or (short-fact card title-fields) (seller-note card title-fields)))]
     {:source free-condition :damage (when damaged? damage) :unknown (when unknown? unknown)
      :caution caution :fit (when uncertain? "Неясно, подойдёт ли") :detail detail
+     :seller-price (when-let [quote (get-in card [:budget-text-evidence :quote])]
+                     (str "В описании: «" quote "»"))
      ;; Don't restate «Новое» after the seller's «почти новое» or «не новое».
      :fallback (when (and state (not (str/includes? (str/lower-case (str title))
                                                     (str/lower-case state))))
@@ -160,10 +163,10 @@
 (defn note-lead
   "Local warnings in priority order. A shared or numbered warning is already
    visible on the same page; never replace it with a benign fallback."
-  [{:keys [source damage unknown caution fit detail fallback]} has-facts?
+  [{:keys [source damage unknown caution fit detail fallback seller-price]} has-facts?
    {:keys [condition-key shared-fit?]}]
   (if-let [parts (seq (keep identity [source damage (when-not condition-key unknown)
-                                      caution (when-not shared-fit? fit) detail]))]
+                                      seller-price caution (when-not shared-fit? fit) detail]))]
     (str/join " · " parts)
     (when-not (or unknown fit has-facts?) fallback)))
 

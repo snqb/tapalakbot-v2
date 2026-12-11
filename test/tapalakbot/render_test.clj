@@ -36,6 +36,15 @@
       (is (= ["Цена" expected "7.50 сом"]
              (price-column (r/render-results-rich [other known])))))))
 
+(deftest quoted-rent-is-visible-but-never-becomes-a-price-cell
+  (let [card {:title "Кабинет" :decision {:fit :possible :risk :rental_period_missing}
+              :budget-text-evidence {:quote "цена 27000 сом" :currency "KGS" :amount 27000}}]
+    (doseq [fields [[] ["Площадь"]]]
+      (let [doc (r/render-results-rich [card] {:compare-by fields :result-group :possible})]
+        (is (str/includes? doc "В описании: «цена 27000 сом»"))
+        (is (str/includes? doc "за какой период"))
+        (is (= ["Цена" "Цена не указана"] (price-column doc)))))))
+
 (deftest source-titles-open-their-own-listings
   (let [cards [{:result-index 6 :title "Планшет <A> & B" :price 120.50M :currency "USD"
                 :price-kgs 10340 :url "https://lalafo.kg/ad/1?a=1&b=2"

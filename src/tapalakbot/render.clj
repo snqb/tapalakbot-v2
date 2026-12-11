@@ -73,6 +73,8 @@
                 (conj (str (:rejected-count selection) " отклонено"))
                 (pos? (or (:uncertain-count selection) 0))
                 (conj (str (:uncertain-count selection) " требуют проверки"))
+                (pos? (or (:fx-unavailable-skipped collection) 0))
+                (conj (str "без курса не проверено: " (:fx-unavailable-skipped collection)))
                 (:truncated collection)
                 (conj "сбор ограничен")
                 (pos? (or (:failed-queries collection) 0))

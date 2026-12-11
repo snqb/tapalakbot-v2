@@ -76,6 +76,7 @@
         queries TEXT NOT NULL,
         price_min INTEGER,
         price_max INTEGER,
+        budget_currency TEXT DEFAULT 'KGS',
         city_id INTEGER DEFAULT 103184,
         enabled INTEGER DEFAULT 1,
         created_at TEXT DEFAULT (datetime('now')),
@@ -85,10 +86,13 @@
         chat_id TEXT,
         thread_id INTEGER,
         excluded_ids TEXT DEFAULT '[]',
-        category_id INTEGER
+        category_id INTEGER,
+        rental_category TEXT
       )"])
     (doseq [[column definition] [["notify_interval" "notify_interval INTEGER DEFAULT 24"]
+                                 ["budget_currency" "budget_currency TEXT DEFAULT 'KGS'"]
                                  ["category_id" "category_id INTEGER"]
+                                 ["rental_category" "rental_category TEXT"]
                                  ["chat_id" "chat_id TEXT"]
                                  ["thread_id" "thread_id INTEGER"]
                                  ["excluded_ids" "excluded_ids TEXT DEFAULT '[]'"]]]
@@ -316,12 +320,12 @@
 
 (defn create-track!
   "Create a tracking filter. Returns the new track record."
-  [{:keys [user-id title queries price-min price-max city-id notify-interval category-id]
-    :or {city-id 103184 notify-interval 24}}]
-  (q1! ["INSERT INTO user_tracks (user_id, title, queries, price_min, price_max, city_id, notify_interval, category_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  [{:keys [user-id title queries price-min price-max budget-currency city-id notify-interval category-id]
+    :or {budget-currency "KGS" city-id 103184 notify-interval 24}}]
+  (q1! ["INSERT INTO user_tracks (user_id, title, queries, price_min, price_max, budget_currency, city_id, notify_interval, category_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING *"
-        user-id title (pr-str queries) price-min price-max city-id notify-interval category-id]))
+        user-id title (pr-str queries) price-min price-max budget-currency city-id notify-interval category-id]))
 
 (defn update-track-interval!
   "Update notify_interval for a track."

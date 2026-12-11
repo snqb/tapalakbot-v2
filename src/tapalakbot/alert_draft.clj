@@ -56,12 +56,20 @@
     (case step
       :hours (when-let [hours (parse-long s)]
                (when (<= 1 hours 720) {:notify-interval hours}))
-      :budget (cond
-                (= s "без ограничений") (bounds nil nil)
-                (re-matches #"(?:до\s+)?\d[\d ]*" s)
-                (bounds nil (str/replace s #"^до\s+" ""))
-                (re-matches #"от\s+\d[\d ]*" s)
-                (bounds (str/replace s #"^от\s+" "") nil)
-                :else (when-let [[_ lo hi] (re-matches #"(?:от\s+)?(\d[\d ]*)\s*(?:[-–—]|до)\s*(\d[\d ]*)" s)]
-                        (bounds lo hi)))
+      :budget (let [usd? (boolean (re-find #"(?:\$|usd|доллар(?:ов|а)?)" s))
+                    kgs? (boolean (re-find #"(?:kgs|сом(?:ов|а)?)" s))
+                    currency (cond usd? "USD" kgs? "KGS")
+                    s (-> s
+                          (str/replace #"(?:\$|usd|доллар(?:ов|а)?|kgs|сом(?:ов|а)?)" "")
+                          str/trim)
+                    result (cond
+                             (= s "без ограничений") (bounds nil nil)
+                             (re-matches #"(?:до\s+)?\d[\d ]*" s)
+                             (bounds nil (str/replace s #"^до\s+" ""))
+                             (re-matches #"от\s+\d[\d ]*" s)
+                             (bounds (str/replace s #"^от\s+" "") nil)
+                             :else (when-let [[_ lo hi] (re-matches #"(?:от\s+)?(\d[\d ]*)\s*(?:[-–—]|до)\s*(\d[\d ]*)" s)]
+                                     (bounds lo hi)))]
+                (when-not (and usd? kgs?)
+                  (cond-> result (and result currency) (assoc :budget-currency currency))))
       nil)))

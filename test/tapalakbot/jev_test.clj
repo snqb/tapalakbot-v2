@@ -1,8 +1,9 @@
 (ns tapalakbot.jev-test
   (:require
    [cheshire.core :as json]
-   [clojure.test :refer [deftest is testing]]
    [clj-harness.infra :as infra]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing]]
    [tapalakbot.jev :as jev]
    [tapalakbot.jev-http :as http]
    [tapalakbot.lalafo :as lalafo]
@@ -34,14 +35,15 @@
    :answers
    (into {}
          (map (fn [key]
-                (let [kind (keyword (last (clojure.string/split key #"_")))]
+                (let [kind (keyword (last (str/split key #"_")))]
                   [key (choice-answer
                         (get choices kind)
                         (case kind
                           :fit ["direct" "possible" "no"]
                           :condition ["new" "used" "damaged" "unknown"]
                           :evidence ["strong" "moderate" "weak" "missing"]
-                          :risk ["none" "missing" "suspicious" "price_conflict" "incompatible"]))]))
+                          :rent ["whole" "period_only" "unverified"]
+                          :risk ["none" "missing" "suspicious" "price_conflict" "incompatible" "rental_unconfirmed" "rental_period_missing"]))]))
               question-keys))})
 
 (defn mocked-http [choices]
@@ -100,6 +102,7 @@
                  "i0_evidence" (choice-answer "moderate" ["strong" "moderate" "weak" "missing"])
                  "i0_risk" (choice-answer "missing" ["none" "missing" "suspicious" "incompatible"])}
         [annotated] (jev/annotate-cards [card] answers)]
+    (is (= :possible (get-in annotated [:decision :fit])))
     (is (= :unknown (get-in annotated [:decision :condition])))
     (is (some #(= "Состояние в источнике не указано." %)
               (get-in annotated [:decision :warnings])))
@@ -182,8 +185,8 @@
           :answers
           (into {}
                 (map (fn [[key question]]
-                       (let [candidate? (clojure.string/starts-with? key "i1_")
-                             kind (keyword (last (clojure.string/split key #"_")))
+                       (let [candidate? (str/starts-with? key "i1_")
+                             kind (keyword (last (str/split key #"_")))
                              choice (case kind
                                       :fit (if candidate? fit "direct")
                                       :condition "unknown"
@@ -240,3 +243,104 @@
         (is (= [] (:cards (jev/select-cards "ноутбук" [] opts))))
         (is (unavailable? #(jev/select-cards "ноутбук" (repeat 201 card) opts)))
         (is (empty? @calls))))))
+
+(deftest budgeted-office-rental-risk-is-quarantined-on-initial-and-reselection
+  (let [rows [{:id "whole" :title "Офис" :desc "Центр, весь офис 400 долларов в месяц" :price 400 :currency "USD"}
+              {:id "per-metre" :title "Офис" :desc "Центр, 10 сом за м²" :price 10 :currency "KGS"
+               :budget-comparison {:price 10 :currency "KGS" :price-max 34980M :as-of "2026-12-11"}}
+              {:id "daily" :title "Офис" :desc "Центр, 15 сом в день" :price 15 :currency "KGS"}
+              {:id "negotiable" :title "Офис" :desc "Центр, цена договорная" :price 20 :currency "KGS"}
+              {:id "wrong-district" :title "Офис" :desc "Джал, не центр, 350 долларов в месяц" :price 350 :currency "USD"}]
+        bodies (atom [])
+        opts {:price-max 400 :budget-currency "USD"}
+        reply (fn [_ body & _]
+                (let [wire (json/parse-string body)
+                      risks {"whole" "none" "per-metre" "rental_unconfirmed"
+                             "daily" "rental_unconfirmed" "negotiable" "rental_unconfirmed"
+                             "wrong-district" "incompatible"}]
+                  (swap! bodies conj wire)
+                  {:model "typesafe/jev-1.13"
+                   :answers
+                   (into {}
+                         (mapcat (fn [listing]
+                                   (let [prefix (str "i" (get listing "index") "_")
+                                         choices {:fit "direct" :evidence "strong" :condition "unknown"
+                                                  :risk (risks (get listing "id"))}]
+                                     (:answers (response-for (filter #(str/starts-with? % prefix)
+                                                                     (keys (get wire "questions")))
+                                                             choices)))))
+                         (get-in wire ["state" "listings"]))}))]
+    (with-redefs [infra/read-api-key (constantly "fixture") http/post reply]
+      (let [query "офисное помещение до 400$ Бишкек центр"
+            selected (jev/select-cards query rows opts)
+            result {:query query :cards (:cards selected) :candidates rows
+                    :evaluated-ids (mapv :id rows) :qb-result opts :selection {}}
+            reselected (search/reselect-cards result rows)]
+        (is (= ["whole"] (mapv :id (:cards selected))))
+        (is (= ["whole"] (mapv :id (:cards reselected))))
+        (is (= (zipmap (map :id rows) (repeat 2))
+               (frequencies (for [body @bodies listing (get-in body ["state" "listings"])]
+                              (get listing "id")))))
+        (doseq [body @bodies]
+          (is (str/includes? (get-in body ["state" "query"]) "400 USD"))
+          (doseq [listing (get-in body ["state" "listings"])]
+            (let [risk (get-in body ["questions" (str "i" (get listing "index") "_risk")])]
+              (is (contains? (get risk "criteria") "rental_unconfirmed"))
+              (when (= "per-metre" (get listing "id"))
+                (is (= "KGS" (get-in listing ["budget-comparison" "currency"])))))))))))
+
+(deftest rental-period-and-text-price-evidence-remain-qualified
+  (let [rows [{:id "period" :title "Кабинет" :desc "Адрес: Манаса 10, кабинет 300 долларов" :price 300 :currency "USD"}
+              {:id "text" :title "Кабинет" :desc "Кабинет за 26000 сом в месяц"
+               :price nil :budget-text-evidence {:quote "26000 сом" :amount 26000 :currency "KGS"}
+               :budget-comparison {:price 26000 :currency "KGS" :price-max 34980 :as-of "2026-12-11"}}
+              {:id "none" :title "Кабинет" :desc "Цена не указана" :price nil}
+              {:id "unit" :title "Помещения" :desc "Несколько площадей по одной ставке" :price 20 :currency "USD"}
+              {:id "conflict" :title "Кабинет" :desc "Цена 300 рублей" :price 300 :currency "KGS"}]
+        bodies (atom [])
+        reply (fn [_ body & _]
+                (let [wire (json/parse-string body)]
+                  (swap! bodies conj wire)
+                  {:model "typesafe/jev-1.13"
+                   :answers
+                   (into {}
+                         (mapcat (fn [listing]
+                                   (let [prefix (str "i" (get listing "index") "_")
+                                         risk ({"period" "rental_period_missing" "text" "none" "unit" "rental_period_missing"
+                                                "none" "rental_unconfirmed" "conflict" "price_conflict"}
+                                               (get listing "id"))]
+                                     (:answers (response-for
+                                                (filter #(str/starts-with? % prefix)
+                                                        (keys (get wire "questions")))
+                                                {:fit "direct" :evidence "strong"
+                                                 :rent (get {"text" "whole" "period" "period_only"} (get listing "id") "unverified")
+                                                 :condition "unknown" :risk risk})))))
+                         (get-in wire ["state" "listings"]))}))]
+    (with-redefs [infra/read-api-key (constantly "fixture") http/post reply]
+      (let [query "кабинет в центре до 400 долларов в месяц"
+            opts {:price-max 400 :budget-currency "USD"}
+            strict (jev/select-cards query rows opts)
+            result (jev/select-cards query rows (assoc opts :allow-rental-leads? true))
+            selected (into {} (map (juxt :id identity)) (:cards result))
+            wire-rows (into {} (map (juxt #(get % "id") identity))
+                            (mapcat #(get-in % ["state" "listings"]) @bodies))]
+        (is (empty? (:cards strict)))
+        (doseq [[row risk] [[(first rows) "rental_period_missing"]
+                            [(second rows) "none"]]]
+          (is (empty? (jev/annotate-cards
+                       [row] {"i0_fit" {:choice "direct" :confidence 1.0}
+                              "i0_condition" {:choice "unknown"}
+                              "i0_evidence" {:choice "strong"}
+                              "i0_risk" {:choice risk}}))))
+        (is (= #{"period" "text"} (set (keys selected))))
+        (is (= :possible (get-in selected ["period" :decision :fit])))
+        (is (= :rental_period_missing (get-in selected ["period" :decision :risk])))
+        (is (some #{"Период аренды в объявлении не указан; уточните, за какой срок указана цена."}
+                  (get-in selected ["period" :decision :warnings])))
+        (is (= :possible (get-in selected ["text" :decision :fit])))
+        (is (nil? (get-in selected ["text" :price])))
+        (is (some #{"Цена указана только в тексте объявления; уточните её у продавца."}
+                  (get-in selected ["text" :decision :warnings])))
+        (is (= {"quote" "26000 сом" "amount" 26000 "currency" "KGS"}
+               (get-in wire-rows ["text" "budget-text-evidence"])))
+        (is (= "KGS" (get-in wire-rows ["text" "budget-comparison" "currency"])))))))

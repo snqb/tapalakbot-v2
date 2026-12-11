@@ -24,15 +24,17 @@
     (let [spec {:title (:user-want request) :task-id (:task-id request)
                 :queries (:queries request) :notify-interval 24
                 :price-min (:price-min request) :price-max (:price-max request)
+                :budget-currency (if (contains? request :budget-currency) (:budget-currency request) "KGS")
                 :city-id (:city-id request) :excluded-ids (:excluded-ids request)
                 :seed-ids (:pool-ids request)}
-          token (state/cache-track-query! owner-id spec)]
+          token (state/cache-track-query! owner-id (merge spec (select-keys request [:rental-category])))]
       (tg/inline-keyboard
        [["🔔" (str "track_quick:" token)]]))))
 
 (defn- saved-conditions [track]
   (panel/conditions {:title (:title track) :city-id (:city_id track)
                      :price-min (:price_min track) :price-max (:price_max track)
+                     :budget-currency (if (contains? track :budget_currency) (:budget_currency track) "KGS")
                      :notify-interval (:notify_interval track)}))
 
 (defn- summary [track]
