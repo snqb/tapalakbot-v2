@@ -115,6 +115,9 @@ export interface Track extends Spec {
   id: number
   enabled: boolean
   minutes: number
+  directOnly?: boolean
+  lastCheckedAt?: number
+  revision?: number
   effectiveEnabled?: boolean
   effectiveMinutes?: number
   // Only native v3 schedules support revision-bound interval controls.
@@ -124,6 +127,7 @@ export type TrackCommand = Partial<Spec> & {
   action: 'list' | 'create' | 'update' | 'pause' | 'resume' | 'stop'
   id?: number
   minutes?: number
+  directOnly?: boolean
   seedIds?: string[]
 }
 export type Manage = (cmd: TrackCommand) => { tracks: Track[]; track?: Track; error?: string }

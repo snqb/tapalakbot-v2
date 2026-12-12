@@ -1,6 +1,7 @@
 import type { Match, Results, Spec } from '../domain'
 import { control, esc, fitsRich, link, rich, view, webUrl, type Button } from './base'
 import { requested } from './facts'
+import { budget, watchTitle } from './tracks'
 import { legacyRow, project, table } from './table'
 
 export type Sort = 'asc' | 'desc' | 'fit'
@@ -41,7 +42,7 @@ export function page(cards: Match[], start: number, offset: number, token: strin
     tags += 4 + Number(hasLink)
     bytes += hasLink ? Buffer.byteLength(esc(c.url)) : 0
     if (legacy ? bytes > 4096 : tags > 499 || bytes > 32767) break
-    rows.push(project(c, fields, i + offset + 1))
+    rows.push(project(c, fields, i + offset + 1, !!results.spec.rentalCategory))
   }
   if (legacy) {
     const lines: string[] = []
@@ -68,17 +69,19 @@ export function page(cards: Match[], start: number, offset: number, token: strin
   }
   throw new RangeError('First listing cannot be delivered intact')
 }
-export function notification(cards: Match[], spec: Spec) {
+export function notification(cards: Match[], spec: Spec & { id?: number }) {
   if (!cards.length || cards.length > 5) throw new RangeError('Invalid notification batch')
   const fields = requested(spec.compareBy)
-  let html = `<h3>Новые объявления</h3><p>${esc(spec.userWant)}</p>`, number = 0
+  const name = spec.id == null ? '' : ` · подписка № ${spec.id}`
+  const filter = spec.budgetOverride || spec.priceMin != null || spec.priceMax != null ? `<p>Бюджет: <b>${esc(budget(spec))}</b></p>` : ''
+  let html = `<h3>Новые объявления${name}</h3><p>${esc(watchTitle(spec))}</p>${filter}`, number = 0
   for (const fit of ['direct', 'possible'] as const) {
     const selected = cards.filter(c => c.decision.fit === fit)
     if (!selected.length) continue
-    const rows = selected.map(c => project(c, fields, ++number))
+    const rows = selected.map(c => project(c, fields, ++number, !!spec.rentalCategory))
     html += table(rows, fields, `<b>${fit === 'direct' ? 'Подходят под запрос' : 'С оговорками'}: ${rows.length}</b>`)
     const links = rows.filter(r => webUrl(r.card.url)).map(r => link(`№ ${r.number}`, r.card.url))
     if (links.length) html += `<p>Открыть на Lalafo: ${links.join(' · ')}</p>`
   }
-  return rich(html)
+  return rich(html + '<p>Изменить условия или поставить на паузу: /track</p>')
 }

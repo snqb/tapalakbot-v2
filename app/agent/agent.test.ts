@@ -59,6 +59,16 @@ describe('agent boundaries', () => {
     expect(ctx.session.request?.userWant).toBe(spec.userWant)
     expect(ctx.session.request?.trackingId).toBe(1)
   })
+  test('updating a linked watch changes the budget without narrowing the interactive catalog', async () => {
+    const { ctx } = fixture()
+    ctx.session.request!.trackingId = 8
+    const track = { ...spec, id: 8, enabled: true, minutes: 60, directOnly: true, lastCheckedAt: 1234, revision: 3, priceMax: 17000 }
+    ctx.manage = () => ({ tracks: [track], track })
+    await new Executor(ctx).run('tracking', { action: 'update', id: 8, price_max: 17000 })
+    expect(ctx.session.request).toMatchObject({ trackingId: 8, priceMax: 17000 })
+    expect(ctx.session.request).not.toHaveProperty('directOnly')
+    expect(ctx.session.request).not.toHaveProperty('lastCheckedAt')
+  })
   test('confirmed stop unlinks the current task', async () => {
     const { ctx } = fixture()
     ctx.session.request!.trackingId = 1

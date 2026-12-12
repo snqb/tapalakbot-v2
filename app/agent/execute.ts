@@ -1,4 +1,4 @@
-import type { Results, Spec, TrackCommand, TurnContext } from '../domain'
+import type { Results, Spec, Track, TrackCommand, TurnContext } from '../domain'
 import { createAdvice, type Advice } from '../advice'
 import { resolveBudget } from './budget'
 import { catalogText, rememberSearch, safePreview, safeSellerData } from './state'
@@ -9,6 +9,13 @@ type SearchInput = { user_want: string; queries: string[]; price_min?: number | 
   clear_budget?: boolean; new_request: boolean; continue_after_search?: boolean }
 type TrackingInput = SearchInput & { action: TrackCommand['action']; id?: number; minutes?: number }
 type RejectInput = { quote: string; numbers?: number[]; all_shown?: boolean }
+
+// A watch's delivery preferences and timestamps are not search constraints.
+function searchSpec(track: Track): Spec {
+  const { id, enabled, minutes, directOnly, lastCheckedAt, revision, effectiveEnabled, effectiveMinutes, scheduleRevision, ...spec } = track
+  return spec
+}
+
 export class Executor {
   results?: Results
   terminal = false
@@ -125,14 +132,11 @@ export class Executor {
         } else {
           request.trackingId = result.track.id
           request.trackingEnabled = result.track.enabled
-          if (args.action === 'update') {
-            const { id: _id, enabled: _enabled, minutes: _minutes, ...spec } = result.track
-            Object.assign(request, spec)
-          }
+          if (args.action === 'update') Object.assign(request, searchSpec(result.track))
         }
       } else if (!result.error && result.track && args.action === 'create') {
-        const { id: trackId, enabled, minutes: _minutes, ...spec } = result.track
-        ctx.session.request = { ...spec, taskId: crypto.randomUUID(), trackingId: trackId, trackingEnabled: enabled, poolIds: [], knownIds: [], shown: [] }
+        const { id: trackId, enabled } = result.track
+        ctx.session.request = { ...searchSpec(result.track), taskId: crypto.randomUUID(), trackingId: trackId, trackingEnabled: enabled, poolIds: [], knownIds: [], shown: [] }
         delete ctx.session.advice
         this.results = undefined
       }

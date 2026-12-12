@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite'
 import type { Card, Match, Owner, Search, Track } from '../domain'
 import { fetchPage, normalize } from '../market/provider'
 import { entitled } from './manage'
-import { rowOwner, spec, strings, track, type Row } from './store'
+import { checkedAt, rowOwner, spec, strings, track, type Row } from './store'
 
 const categories: [string, string[]][] = [
   ['iPhone', ['iPhone 13', 'iPhone 14', 'iPhone 15']], ['Samsung', ['Samsung Galaxy S24', 'Samsung S23', 'Samsung A54']],
@@ -39,21 +39,28 @@ export class Engine {
     const owner = rowOwner(row)
     if (!owner || !this.current(row) || !entitled(this.db, row, owner.userId, this.pro(owner.userId))) return
     const minutes = row.monitor_legacy ? track(row).minutes : Math.max(track(row).minutes, this.pro(owner.userId) ? 15 : 1440)
-    const last = row.last_checked_at ? Date.parse(row.last_checked_at.replace(' ', 'T') + (/[zZ]|[+-]\d\d:\d\d$/.test(row.last_checked_at) ? '' : 'Z')) : NaN
-    if (Number.isFinite(last) && Date.now() < last + minutes * 60_000) return
+    const last = checkedAt(row)
+    if (!row.monitor_due && last !== undefined && Date.now() < last + minutes * 60_000) return
     const seen = this.db.query<{ item_id: string | number }, [number]>('SELECT item_id FROM track_seen_items WHERE track_id=?').all(row.id).map(x => String(x.item_id))
     const saved = spec(row)
     const result = await this.search({ ...saved, budgetOverride: true, allowRentalLeads: false, excludedIds: [...new Set([...(saved.excludedIds ?? []), ...seen])] })
     if (!this.current(row) || !entitled(this.db, row, owner.userId, this.pro(owner.userId)) || result.collection.failedQueries > 0) return
     const seenSet = new Set(seen), accepted = new Set(result.cards.map(c => c.id))
     const rejected = result.candidates.filter(c => !accepted.has(c.id) && !seenSet.has(c.id))
+    const filtered = row.monitor_direct_only === 1 ? result.cards.filter(c => c.decision.fit !== 'direct' && !seenSet.has(c.id)) : []
     this.db.transaction(() => {
-      const insert = this.db.query('INSERT OR IGNORE INTO track_seen_items (track_id,item_id,rejected) VALUES (?,?,1)')
-      for (const c of rejected) insert.run(row.id, c.id)
+      const insert = this.db.query('INSERT OR IGNORE INTO track_seen_items (track_id,item_id,rejected) VALUES (?,?,?)')
+      for (const c of rejected) insert.run(row.id, c.id, 1)
+      for (const c of filtered) insert.run(row.id, c.id, 2)
     })()
-    const batch = result.cards.filter(c => !seenSet.has(c.id)).slice(0, 5)
+    const batch: Match[] = []
+    for (const card of result.cards) {
+      if (seenSet.has(card.id) || (row.monitor_direct_only === 1 && card.decision.fit !== 'direct')) continue
+      batch.push(card)
+      if (batch.length === 5) break
+    }
     if (!batch.length) {
-      if (this.current(row)) this.db.run("UPDATE user_tracks SET last_checked_at=datetime('now') WHERE id=?", [row.id])
+      if (this.current(row)) this.db.run("UPDATE user_tracks SET last_checked_at=datetime('now'), monitor_due=0 WHERE id=?", [row.id])
       return
     }
     if (!this.current(row) || !entitled(this.db, row, owner.userId, this.pro(owner.userId))) return
@@ -64,7 +71,8 @@ export class Engine {
       if (!this.db.query('SELECT 1 FROM user_tracks WHERE id=?').get(row.id)) return
       const insert = this.db.query('INSERT INTO track_seen_items (track_id,item_id,rejected) VALUES (?,?,0) ON CONFLICT(track_id,item_id) DO UPDATE SET rejected=0')
       for (const c of batch) insert.run(row.id, c.id)
-      if (this.current(row)) this.db.run("UPDATE user_tracks SET last_checked_at=datetime('now'), notify_count=notify_count+1 WHERE id=?", [row.id])
+      // Leave overflow unseen for the next scheduled check, not the next minute.
+      if (this.current(row)) this.db.run("UPDATE user_tracks SET last_checked_at=datetime('now'), monitor_due=0, notify_count=notify_count+1 WHERE id=?", [row.id])
     })()
   }
   async scan() {

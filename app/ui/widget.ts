@@ -45,7 +45,7 @@ function widgetRow(c: Match): WidgetRow | null {
   // Don't let a huge single value get clipped by the native 600px height ceiling.
   // The rich representation can show it intact; never replace it with a made-up short value.
   if (title.length > 96 || price.length > 64) return null
-  const notes = guidance(c, [], true).filter(n => n !== unknown)
+  const notes = guidance(c).filter(n => n !== unknown)
   if (notes.some(n => n.length > 120)) return null
   const facts: [string, string][] = notes.map((s, i) => [notes.length === 1 ? 'Оговорка' : `Оговорка ${i + 1}`, s])
   for (const f of detailFacts(c).slice(0, 6)) facts.push([f.label, f.value])

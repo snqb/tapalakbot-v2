@@ -25,15 +25,16 @@ test('saved page navigation preserves absolute positions; one-off and disabled c
 
 test('watch draft does not present enable on data-entry steps; effective downgrade and stop confirmation are explicit', () => {
   const track: Track = { id: 21, userWant: 'Лампа & бра', queries: ['лампа'], minutes: 15, enabled: true, effectiveMinutes: 1440, effectiveEnabled: false }
-  expect(trackingDraft(track, 15, true, 't', 'interval').html).toContain('минут');expect(JSON.stringify(trackingDraft(track, 1440, false, 't', 'interval').keyboard)).not.toContain('m15"')
-  expect(JSON.stringify(trackingDraft(track, 15, true, 't', 'budget').keyboard)).not.toContain('enable');expect(JSON.stringify(trackingDraft(track, 15, true, 't').keyboard)).toContain('a:t:enable')
+  const draft = (step:'budget'|'interval'|'review', pro:boolean) => trackingDraft({spec:track,minutes:pro ? 15 : 1440,directOnly:true,step},pro,'t')
+  expect(draft('interval',true).html).toContain('минут'); expect(JSON.stringify(draft('interval',false).keyboard)).not.toContain('m15"')
+  expect(JSON.stringify(draft('budget',true).keyboard)).not.toContain('enable'); expect(JSON.stringify(draft('review',true).keyboard)).toContain('a:t:enable')
   expect(trackingList([track], 'list').html).toContain('пауза до Pro'); expect(JSON.stringify(trackingList([track], 'list').keyboard)).toContain('t:list:pause:21');expect(JSON.stringify(trackingStop(track, 'confirm').keyboard)).toContain('t:confirm:confirm:21')
-  expect(trackingList([{ ...track, effectiveEnabled: true }], 'list').html).toContain('раз в день · в настройках раз в 15 мин')
+  expect(trackingList([{ ...track, effectiveEnabled: true }], 'list').html).toContain('раз в день · в настройках каждые 15 минут')
 })
 
 test('only the enabled private sales path offers a faster watch; free alerts remain available', () => {
   const spec = {userWant:'Товар',queries:['товар']}
-  const draft = (pro:boolean,sales:boolean) => JSON.stringify(trackingDraft(spec,1440,pro,'t','review',false,sales).keyboard)
+  const draft = (pro:boolean,sales:boolean) => JSON.stringify(trackingDraft({spec,minutes:1440,directOnly:true,step:'review'},pro,'t',sales).keyboard)
   expect(draft(false,false)).not.toContain(':fast')
   expect(draft(true,true)).not.toContain(':fast')
   expect(draft(false,true)).toContain(':fast')
@@ -56,7 +57,7 @@ test('paused watches beyond the active plan cap remain addressable by their own 
   const middle = trackingList(tracks, 'mid', 10)
   expect(middle.html).toContain('№ 61 · Запрос 10'); expect(middle.html).not.toContain('№ 60 ·')
   const keys = JSON.stringify(middle.keyboard)
-  expect(keys).toContain('t:mid:resume:61'); expect(keys).toContain('t:mid:page:20'); expect(keys).toContain('t:mid:page:0')
+  expect(keys).toContain('t:mid:open:61'); expect(keys).not.toContain('resume:'); expect(keys).toContain('t:mid:page:15'); expect(keys).toContain('t:mid:page:5')
   const last = trackingList(tracks, 'end', 20)
   expect(last.end).toBe(23); expect(JSON.stringify(last.keyboard)).not.toContain('page:30')
 })

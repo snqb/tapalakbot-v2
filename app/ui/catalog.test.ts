@@ -74,3 +74,47 @@ test('detail enrichment fills a hole without mutating or replacing complete feed
   expect(row.get('Год')?.value).toBe('2020'); expect(row.get('ОЗУ')?.value).toBe('8 ГБ')
   expect(item.params).toEqual({ 'ОЗУ': '8 ГБ', 'Год': '' })
 })
+
+test('offices prioritize location, keep caveats with the right numbers and skip fragments', () => {
+  const decision = { fit: 'possible' as const, condition: 'unknown', evidence: 'moderate', risk: 'none', warnings: ['Состояние в источнике не указано.'] }
+  const title = 'Сдаю Офис целиком: Колл-центр, Нотариус, 43 м², В бизнес центре, С ремонтом, С отдельным входом'
+  const cards = [
+    make(1, { title, city: 'Бишкек', params: { Категория: 'Офисы', 'Район Бишкека': 'Филармония' }, desc: 'м',
+      decision: { ...decision, risk: 'missing', warnings: ['Материальная деталь запроса отсутствует в описании.'] } }),
+    make(2, { title: 'Сдаю помещение 25 кв. м. Адрес: Молодая Гвардия', desc: 'Сдаю помещение 25 кв. м.', city: 'Ош', decision }),
+    make(3, { title: 'Сдаю кабинет 38м2', currency: 'USD', desc: 'Можно все вместе либо по отдельности.',
+      decision: { ...decision, risk: 'rental_period_missing' } }),
+  ]
+  const { html } = draw(cards, [], 45)
+  const [table, foot] = html.split('</table>')
+  expect(table).toContain('Сдаю офис целиком, 43 м², с отдельным входом</a>')
+  expect(table).toContain('Бишкек · Филармония')
+  expect(table).not.toMatch(/«м»|«Сдаю помещение|Состояние не указано|нет важной детали|Колл-центр/)
+  expect(table).toContain('>Ош</td>')
+  expect(table.split('<b>48.</b>')[1]).toContain('Уточните, за какой период указана цена')
+  expect(table).toContain('«Можно все вместе либо по отдельности.»')
+  expect(foot).toContain('Не все условия запроса подтверждены: № 46<')
+  expect(foot).toContain('№ 46</b> Колл-центр, Нотариус, В бизнес центре, С ремонтом')
+  expect(html.match(/состояние не указано/giu)).toHaveLength(1)
+  expect(draw(cards, [], 45, true).html).toContain(title)
+})
+
+test('do not split a seller restriction or fill empty columns with repeats', () => {
+  const title = 'Сдаю Часть офиса: 12 м², только ночью, без мебели'
+  const { html } = draw([make(1, { title, desc: 'м' }), make(2, { title: 'Офис', desc: 'Офис.' })])
+  expect(html).toContain(`${title}</a>`)
+  expect(html.match(/<th /g)).toHaveLength(2)
+  expect(html).not.toContain('«м»')
+  const extra = draw([make(3, { title: 'Кабинет', city: 'Ош', desc: 'Адрес: Алымбек-Датка 281.\n\n' + 'Длинное описание. '.repeat(10) })])
+  expect(extra.html).toContain('Ош · «Адрес: Алымбек-Датка 281.»')
+})
+
+test('a watch notification names the subscription and shows the applied budget, not the obsolete amount', () => {
+  const card = make(1, { title: 'Офис', city: 'Бишкек', params: { 'Район Бишкека': 'Вефа ТЦ' } })
+  const { html } = notification([card], { id: 17, userWant: 'Офис до 50000 сом', queries: ['офис'], priceMax: 30000, budgetOverride: true })
+  expect(html).toContain('№ 17')
+  expect(html).toContain('до 30 000 сом')
+  expect(html).not.toContain('50000')
+  expect(html).toContain('Бишкек · Вефа ТЦ')
+  expect(html).toContain('/track')
+})

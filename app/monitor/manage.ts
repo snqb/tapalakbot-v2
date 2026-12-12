@@ -45,10 +45,10 @@ export function manage(db: Database, o: Owner, cmd: TrackCommand, pro: (id: numb
   if (cmd.action === 'list') return { tracks: list() }
   if (cmd.action === 'create') {
     const s = merged(undefined, cmd), minutes = cmd.minutes ?? min
-    if (!valid(s) || !Number.isSafeInteger(minutes) || minutes < min || minutes > 43200 || (cmd.seedIds !== undefined && (!Array.isArray(cmd.seedIds) || cmd.seedIds.some(x => typeof x !== 'string')))) return fail('Invalid subscription')
+    if (!valid(s) || !Number.isSafeInteger(minutes) || minutes < min || minutes > 43200 || (cmd.directOnly !== undefined && typeof cmd.directOnly !== 'boolean') || (cmd.seedIds !== undefined && (!Array.isArray(cmd.seedIds) || cmd.seedIds.some(x => typeof x !== 'string')))) return fail('Invalid subscription')
     return db.transaction(() => {
       if (userRows(db, o.userId).filter(r => r.enabled === 1).length >= limit) return fail('Active subscription limit reached')
-      const row = db.query<Row, any[]>(`INSERT INTO user_tracks (user_id,chat_id,thread_id,title,queries,price_min,price_max,budget_currency,city_id,rental_category,excluded_ids,monitor_spec,monitor_minutes,monitor_legacy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0) RETURNING *`).get(o.id, String(o.chatId), o.threadId ?? null, ...saveValues(s), minutes)!
+      const row = db.query<Row, any[]>(`INSERT INTO user_tracks (user_id,chat_id,thread_id,title,queries,price_min,price_max,budget_currency,city_id,rental_category,excluded_ids,monitor_spec,monitor_minutes,monitor_legacy,monitor_direct_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,?) RETURNING *`).get(o.id, String(o.chatId), o.threadId ?? null, ...saveValues(s), minutes, cmd.directOnly === undefined ? null : Number(cmd.directOnly))!
       const put = db.query('INSERT OR IGNORE INTO track_seen_items (track_id,item_id,rejected) VALUES (?,?,0)')
       for (const id of new Set(cmd.seedIds ?? [])) put.run(row.id, id)
       return { tracks: list(), track: present(row) }
@@ -67,13 +67,16 @@ export function manage(db: Database, o: Owner, cmd: TrackCommand, pro: (id: numb
     db.run('UPDATE user_tracks SET enabled = ?, monitor_revision = monitor_revision + 1 WHERE id = ?', [cmd.action === 'resume' ? 1 : 0, row.id])
   } else if (cmd.action === 'update') {
     const before = spec(row), s = merged(before, cmd), minutes = cmd.minutes ?? track(row).minutes
-    if (!valid(s) || !Number.isSafeInteger(minutes) || (cmd.minutes !== undefined && (minutes < min || minutes > 43200))) return fail('Invalid subscription')
+    if (!valid(s) || !Number.isSafeInteger(minutes) || (cmd.minutes !== undefined && (minutes < min || minutes > 43200)) || (cmd.directOnly !== undefined && typeof cmd.directOnly !== 'boolean')) return fail('Invalid subscription')
     const semantic = before.userWant !== s.userWant || JSON.stringify(before.queries) !== JSON.stringify(s.queries)
     if (semantic && !Object.hasOwn(cmd, 'rentalCategory')) s.rentalCategory = null
     const changed = JSON.stringify(before) !== JSON.stringify(s)
+    const directOnly = cmd.directOnly === undefined ? row.monitor_direct_only : Number(cmd.directOnly)
+    const filterChanged = (row.monitor_direct_only === 1) !== (directOnly === 1)
     db.transaction(() => {
-      db.run(`UPDATE user_tracks SET title=?,queries=?,price_min=?,price_max=?,budget_currency=?,city_id=?,rental_category=?,excluded_ids=?,monitor_spec=?,monitor_minutes=?,category_id=CASE WHEN ? THEN NULL ELSE category_id END,last_checked_at=CASE WHEN ? THEN NULL ELSE last_checked_at END,monitor_revision=monitor_revision+1 WHERE id=?`, [...saveValues(s), minutes, semantic ? 1 : 0, changed ? 1 : 0, row.id])
-      if (changed) db.run('DELETE FROM track_seen_items WHERE track_id=? AND rejected IN (1,-1)', [row.id])
+      db.run(`UPDATE user_tracks SET title=?,queries=?,price_min=?,price_max=?,budget_currency=?,city_id=?,rental_category=?,excluded_ids=?,monitor_spec=?,monitor_minutes=?,monitor_direct_only=?,category_id=CASE WHEN ? THEN NULL ELSE category_id END,monitor_due=CASE WHEN ? THEN 1 ELSE monitor_due END,monitor_revision=monitor_revision+1 WHERE id=?`, [...saveValues(s), minutes, directOnly, semantic ? 1 : 0, changed || filterChanged ? 1 : 0, row.id])
+      if (changed) db.run('DELETE FROM track_seen_items WHERE track_id=? AND rejected IN (1,-1,2)', [row.id])
+      else if (row.monitor_direct_only === 1 && directOnly !== 1) db.run('DELETE FROM track_seen_items WHERE track_id=? AND rejected=2', [row.id])
     })()
   } else return fail('Invalid action')
   const updated = db.query<Row, [number]>('SELECT * FROM user_tracks WHERE id=?').get(row.id)!

@@ -17,7 +17,7 @@ function annotations(c: Match) {
 export function detail(card: Match, number: number, token: string, saved = false, compareBy: string[] = []) {
   const params = parameters(card), allFacts = detailFacts(card, params), preferred = requested(compareBy).flatMap(f => params.has(f) ? [params.get(f)!] : [])
   const facts = [...new Set([...preferred, ...allFacts])]
-  const notes = guidance(card, [], true), condition = sourceCondition(card)
+  const notes = guidance(card), condition = sourceCondition(card)
   if (condition && !notes.includes(condition) && !['damaged', 'unknown'].includes(card.decision.condition)) notes.unshift(condition)
   const head = `<h3>№ ${number} · ${esc(titleOf(card))}</h3><p><b>${esc(money(card))}</b>${saved ? ' · Сохранено' : ''}</p>`
   const essential = (notes.length ? `<p>${esc(notes.join(' · '))}</p>` : '') + seller(card) + annotations(card)
@@ -76,7 +76,7 @@ export function compareFallback(cards: Match[], start = 0) {
   let html = '<h3>Сравнение сохранённых</h3>'
   // The property disclosures stay two columns wide even with ten saved listings.
   for (let i = 0; i < cards.length; i++) {
-    const card = cards[i]!, notes = guidance(card, [], true)
+    const card = cards[i]!, notes = guidance(card)
     html += `<p><b>№ ${start + i + 1}.</b> ${link(titleOf(card), card.url)}<br/><b>${esc(money(card))}</b>${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</p>`
   }
   for (const name of names) {

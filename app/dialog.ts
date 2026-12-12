@@ -78,6 +78,7 @@ export class Dialog {
       if (referral) return await this.welcome(chat,remaining,name,referred)
       if (callbackId && text === 'nav:example' && this.exampleMessage === messageId && chat.allows(messageId,text)) {
         this.exampleMessage = undefined
+        this.alerts.leaveInput()
         // Acknowledge before a real search. Repeated taps must never spend a second slot.
         await chat.api.answerCallbackQuery(callbackId,{},apiTimeout(3000)).catch(() => {})
         if (!remaining) return await this.panel.show(chat,plans,'pro',example)
@@ -94,6 +95,7 @@ export class Dialog {
               apiTimeout(3000))
             ok = true
           } else ok = await this.click(chat, session, manage, account, messageId, text, callbackId)
+          if (ok && !/^[at]:/.test(text)) this.alerts.leaveInput()
         }
         finally {
           await chat.api.answerCallbackQuery(callbackId,ok ? {} : {
@@ -114,9 +116,10 @@ export class Dialog {
         session.history = []; delete session.request; delete session.advice
         return await this.welcome(chat,remaining,name)
       }
+      if (action) this.alerts.leaveInput()
       if (action === 'prices') return await prices(chat,monitor,arg)
       if (action) return await this.navigate(chat,session,manage,action === 'tracking' ? 'track' : action,pro)
-      if (await this.alerts.input(chat,text,pro)) return
+      if (await this.alerts.input(chat,text,pro,session,!!plans.price)) return
       if (/^#?\d{1,3}$/.test(text)) {
         const row = this.conversation.catalog?.visible(session.request?.taskId).find(c => c.number === Number(text.replace('#','')))
         if (row) return await this.saved.open(chat,store,row,row.number,session.request?.compareBy)
