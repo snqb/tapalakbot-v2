@@ -2,7 +2,7 @@ import * as ui from './ui'
 import { example } from './ui/service'
 import { Alerts } from './alerts'
 import { Conversation, type Engine } from './conversation'
-import type { Manage, Session } from './domain'
+import type { Manage, Session, TopicHint } from './domain'
 import type { Monitor } from './monitor'
 import { PlanPanel, type Plans } from './plans'
 import { Saved } from './saved'
@@ -49,7 +49,8 @@ export class Dialog {
     this.exampleMessage = quick ? id : undefined
   }
 
-  async handle(chat:Chat, input:{ text:string; callbackId?:string; messageId:number; name?:string; invited?:boolean }) {
+  async handle(chat:Chat, input:{ text:string; callbackId?:string; messageId:number; name?:string; invited?:boolean },
+               onTopic?:TopicHint) {
     const { text, callbackId, messageId, name } = input
     const { plans, store, monitor } = this.svc
     const { userId, id } = chat.owner
@@ -127,7 +128,7 @@ export class Dialog {
       }
       this.exampleMessage = undefined
       this.panel.clearQuery()
-      await this.conversation.run(chat,text,session,manage,plans,this.panel,this.saved,store)
+      await this.conversation.run(chat,text,session,manage,plans,this.panel,this.saved,store,onTopic)
     } finally {
       this.panel.syncWatch(this.alerts,session)
       store.save(id,session)

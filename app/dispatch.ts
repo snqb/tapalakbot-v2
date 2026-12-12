@@ -2,6 +2,7 @@ import type { Api } from 'grammy'
 import type { Update } from 'grammy/types'
 import { owner, type Owner } from './domain'
 import { Chat } from './telegram'
+import { PrivateTopics, privateTopic } from './topics'
 import { Dialog, type Services } from './dialog'
 import { payment } from './plans'
 import { withUsage } from './commerce/usage'
@@ -13,6 +14,7 @@ interface Work {
   name?: string
   callbackId?: string
   invited?: boolean
+  privateTopic?: boolean
 }
 function parse(update:Update): Work | undefined {
   const cb = update.callback_query
@@ -28,6 +30,7 @@ function parse(update:Update): Work | undefined {
   const text = (cb ? cb.data : msg.text)?.trim()
   if (!from || from.is_bot || !text || !Number.isSafeInteger(from.id) || !Number.isSafeInteger(msg.chat.id)) return
   return { owner:owner(from.id,msg.chat.id,msg.message_thread_id), text, name:from.first_name,
+    privateTopic:!cb && update.message && !text.startsWith('/') && privateTopic(update.message),
     callbackId:cb?.id, messageId:msg.message_id }
 }
 
@@ -36,7 +39,9 @@ export class Dispatcher {
   private running = new Set<string>()
   private waiting = new Map<string,Work>()
   private idle: (() => void)[] = []
+  private topics:PrivateTopics
   constructor(private api:Api, private svc:Services, private workers=8, private capacity=128) {
+    this.topics = new PrivateTopics(svc.store.db,api)
     for (const { payload } of svc.store.db.query<{payload:string},[]>('SELECT payload FROM pending_dialogs ORDER BY update_id').all()) {
       const work:Work = JSON.parse(payload)
       this.waiting.set(work.owner.id,work)
@@ -45,6 +50,11 @@ export class Dispatcher {
   }
   async accept(update:Update) {
     if (!Number.isSafeInteger(update?.update_id)) return false
+    if (update.message?.forum_topic_created || update.message?.forum_topic_edited) {
+      // Ownership changes must survive even when the dialog's pending text is replaced.
+      this.topics.observe(update.message)
+      return true
+    }
     const stop = update.stopped_message_generation
     if (stop) {
       const activity = this.dialogs.get(owner(stop.chat.id,stop.chat.id,stop.message_thread_id).id)?.dialog.conversation.activity
@@ -96,7 +106,8 @@ export class Dispatcher {
       const started = Date.now(), trace = crypto.randomUUID()
       console.info(JSON.stringify({event:'update.start', trace}))
       const {dialog, chat} = state
-      void withUsage(this.svc.store.db,'dialog',() => dialog.handle(chat,work)).catch(error => {
+      const onTopic = work.privateTopic ? this.topics.forTurn(work.owner) : undefined
+      void withUsage(this.svc.store.db,'dialog',() => dialog.handle(chat,work,onTopic)).catch(error => {
         console.error(JSON.stringify({event:'update.error', trace, type:error?.name, status:error?.error_code}))
       }).finally(() => {
         console.info(JSON.stringify({event:'update.end',trace,latencyMs:Date.now()-started}))
@@ -106,11 +117,13 @@ export class Dispatcher {
     }
     if (!this.running.size) for (const resolve of this.idle.splice(0)) resolve()
   }
-  drain() {
-    if (!this.running.size) return Promise.resolve()
-    const { promise, resolve } = Promise.withResolvers<void>()
-    this.idle.push(resolve)
-    return promise
+  async drain() {
+    if (this.running.size) {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      this.idle.push(resolve)
+      await promise
+    }
+    await this.topics.drain()
   }
   prune() {
     const now = Date.now()

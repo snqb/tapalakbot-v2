@@ -50,12 +50,13 @@ test("authorized callers cannot turn the relay into an arbitrary upstream reques
   }
 });
 
-test("authenticated rich, payment and profile operations preserve the exact Telegram response", async () => {
+test("authenticated rich, topic, payment and profile operations preserve the exact Telegram response", async () => {
   const before = process.env.BOT_TOKEN;
   const realFetch = globalThis.fetch;
   try {
     process.env.BOT_TOKEN = "only-this-bot";
     for (const method of ["sendRichMessage", "sendRichMessageDraft", "sendWidget", "sendInvoice",
+      "getForumTopicIconStickers", "editForumTopic",
       "answerPreCheckoutQuery", "refundStarPayment", "setMySettings", "setMyShortDescription", "setMyDescription"]) {
       const payload = { method, count: 2 };
       globalThis.fetch = async (url, options) => {

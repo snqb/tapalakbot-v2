@@ -131,8 +131,10 @@ export type TrackCommand = Partial<Spec> & {
   seedIds?: string[]
 }
 export type Manage = (cmd: TrackCommand) => { tracks: Track[]; track?: Track; error?: string }
+export type TopicHint = (caption: string, signal?: AbortSignal) => void
 export interface TurnContext {
   signal?: AbortSignal
+  onTopic?: TopicHint
   text: string
   session: Session
   progress: Progress

@@ -2,7 +2,7 @@ import type { Reservation } from './commerce/quota'
 import { turn } from './agent'
 import { catalogText, cleanSeller } from './agent/state'
 import { Activity, type Chat, plain, escape } from './telegram'
-import type { Manage, Reply, Search, Session } from './domain'
+import type { Manage, Reply, Search, Session, TopicHint } from './domain'
 import { Catalog } from './catalog'
 import type { Plans, PlanPanel } from './plans'
 import { interactiveSearch } from './search'
@@ -35,7 +35,8 @@ export class Conversation {
   activity?: Activity
   constructor(readonly engine: Engine = { turn, search:interactiveSearch }) {}
 
-  async run(chat:Chat, text:string, session:Session, manage:Manage, plans:Plans, panel:PlanPanel, saved:Saved, store:Store) {
+  async run(chat:Chat, text:string, session:Session, manage:Manage, plans:Plans, panel:PlanPanel, saved:Saved,
+            store:Store, onTopic?:TopicHint) {
     const { userId } = chat.owner
     const activity = this.activity = new Activity(chat)
     const signal = AbortSignal.any([activity.controller.signal, AbortSignal.timeout(150_000)])
@@ -59,7 +60,7 @@ export class Conversation {
       let reply: Reply
       try {
         reply = await this.engine.turn({ text, session, visible, cached, manage, signal,
-          search:metered, progress:activity.progress })
+          search:metered, progress:activity.progress, onTopic })
       } finally {
         await activity.finish()
         this.activity = undefined

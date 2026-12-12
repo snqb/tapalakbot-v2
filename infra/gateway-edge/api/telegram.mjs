@@ -3,7 +3,7 @@ const methods = new Set([
   "sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage",
   "answerCallbackQuery", "sendChatAction", "setMyCommands", "sendPhoto", "sendMediaGroup",
   "sendRichMessage", "sendRichMessageDraft", "createForumTopic", "editForumTopic",
-  "closeForumTopic", "reopenForumTopic", "deleteForumTopic",
+  "getForumTopicIconStickers", "closeForumTopic", "reopenForumTopic", "deleteForumTopic",
   "sendWidget", "sendInvoice", "answerPreCheckoutQuery", "refundStarPayment",
   "setMySettings", "setMyDescription", "setMyShortDescription"
 ]);
