@@ -49,3 +49,29 @@ test("authorized callers cannot turn the relay into an arbitrary upstream reques
     if (before === undefined) delete process.env.BOT_TOKEN; else process.env.BOT_TOKEN = before;
   }
 });
+
+test("authenticated rich, payment and profile operations preserve the exact Telegram response", async () => {
+  const before = process.env.BOT_TOKEN;
+  const realFetch = globalThis.fetch;
+  try {
+    process.env.BOT_TOKEN = "only-this-bot";
+    for (const method of ["sendRichMessage", "sendRichMessageDraft", "sendWidget", "sendInvoice",
+      "answerPreCheckoutQuery", "refundStarPayment", "setMySettings", "setMyShortDescription", "setMyDescription"]) {
+      const payload = { method, count: 2 };
+      globalThis.fetch = async (url, options) => {
+        assert.equal(url, `https://api.telegram.org/botonly-this-bot/${method}`);
+        assert.deepEqual(JSON.parse(options.body), payload);
+        assert.equal(options.redirect, "error");
+        return Response.json({ ok: true, result: { message_id: 39 } });
+      };
+      const result = response();
+      await telegram({ method: "POST", headers: { authorization: "Bearer only-this-bot" },
+        query: { method }, body: payload }, result);
+      assert.equal(result.statusCode, 200);
+      assert.deepEqual(JSON.parse(result.body), { ok: true, result: { message_id: 39 } });
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    if (before === undefined) delete process.env.BOT_TOKEN; else process.env.BOT_TOKEN = before;
+  }
+});

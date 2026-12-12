@@ -1,1 +1,1 @@
-web: clojure -M:bot
+web: bun app/main.ts

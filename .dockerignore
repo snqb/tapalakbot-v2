@@ -1,8 +1,7 @@
-.cpcache
-target
-.git
-test
-notebooks
-AGENTS.md
-*.iml
-.cpcache
+*
+!app
+!app/**
+!package.json
+!tsconfig.json
+!bun.lock
+!entrypoint.sh

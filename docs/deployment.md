@@ -9,8 +9,8 @@ Verified on 2026-10-24:
 - Docker Swarm service: `tapalakbot-production-densux`, one replica. Do not launch a standalone replacement container or a second Telegram poller.
 - Source: `https://github.com/snqb/tapalakbot-v2.git`; Dokploy uses the root Dockerfile and root build context.
 - Persistent volume: `tapalakbot-production-data` mounted at `/data`.
-- Retained direct-diagnostic host mapping: `149.154.167.220 api.telegram.org`; runtime `JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true`. Production Telegram requests use the authenticated edge relay.
-- Production ingress uses `https://tapalak-gateway-edge.vercel.app/webhook`, which authenticates and forwards to the fixed VPS webhook. The bot is `@tapalakin_bot`; expect one bot JVM and no polling thread after successful registration.
+- Retained direct-diagnostic host mapping: `149.154.167.220 api.telegram.org`. Production Telegram requests use the authenticated edge relay. Java networking options are obsolete in v3.
+- Production ingress uses `https://tapalak-gateway-edge.vercel.app/webhook`, which authenticates and forwards to the fixed VPS webhook. The bot is `@tapalakin_bot`; expect one Bun process and no poller after the v3 cutover.
 
 Updates and rollbacks must both use stop-first ordering. Process health alone does not establish that model credentials or the external gateway work.
 
@@ -21,11 +21,10 @@ were overwritten by deployment until these API fields were saved. Dokploy also
 removes manual `ContainerSpec.Hosts` entries: the image entrypoint writes the
 Telegram address, and the effective container mapping must be checked after rollout.
 
-Fallback polling's pinned harness handles its first request inside the existing
-poll-error loop and preserves unacknowledged updates. The old unguarded
-`offset=-1` probe discarded pending messages and terminated the worker on a
-connect timeout. Readiness requires the marketplace probe and revokes polling
-readiness if its worker terminates; process liveness remains separate.
+Polling is for an isolated development bot only: omit both webhook variables.
+Startup refuses to remove an existing webhook. Poll from the earliest unacknowledged
+update, never `offset=-1`. `/ready` requires a successful marketplace probe and
+working transport. `/health` is process liveness only.
 
 Cold connection handshakes from this VPS to both Railway aliases and Telegram
 intermittently timed out. For Railway, packet headers showed selected
@@ -56,7 +55,7 @@ The unused custom hostname was not adopted after a non-retryable CA rate limit.
 
 ## Search and rendering contract
 
-The Clojure/clj-harness stack remains in place. Migrating to Mastra or AI SDK would not replace the typed JEV endpoint and would require moving working session, tracking, callback and conversation-serialization code.
+V3 runs Bun 1.3.14, TypeScript, grammY, AI SDK Chat SSE, Zod and SQLite. The image builds and tests from `app/` without a JVM. The retained Clojure sources describe v2 only. Use `bun run start` only for an authorized exclusive bot instance.
 
 The conversation agent supplies full intent and up to three Lalafo keyword variants. For a matching commercial rental it selects a named provider category. Independent keyword and category feeds share one deduplicated pool of at most 200 eligible listings. Only the category request can send `price[from]`/`price[to]` in KGS, without `currency`; this preserves the seller’s original price. Local checks still apply to every listing. Compare matching currencies directly; compare source KGS prices against foreign bounds at the official NBKR daily rate. Never change the displayed price or let the model invent a rate.
 
@@ -97,22 +96,56 @@ Collection, selector or pre-search conversation-provider failure is unavailable,
 | `SESSION_DB_PATH` | `/data/tapalakbot-sessions.db` |
 | `MONITOR_DB_PATH` | `/data/tapalakbot-monitor.db` |
 | `PORT` | Plain HTTP container port; default 8080 |
-| `JAVA_TOOL_OPTIONS` | `-Djava.net.preferIPv4Stack=true`; do not restore the ineffective TLS 1.2 cap |
+| `PRO_STARS` | Optional positive integer price in XTR for a one-off 30-day pass. Omit to disable sales. |
+| `SUPPORT_CONTACT` | Operator's Telegram @username or HTTPS help page. Required for sales; retain for existing customers even with sales off. |
 | `WEBHOOK_URL` | `https://tapalak-gateway-edge.vercel.app/webhook` |
 | `TELEGRAM_WEBHOOK_SECRET` | Existing `pass telegram/tapalakbot/webhook-secret`; same hosted secret on edge and VPS |
 | `MONITOR_ADMIN_TOKEN` | Required before exposing the monitor administration API |
+| `MONITOR_HOST`, `MONITOR_PORT` | Internal API, default `127.0.0.1:8787`. Non-loopback binding requires the admin token. Keep this port private. |
 
-Model names and JEV bounds are in `resources/config.edn`: `google/gemini-3.5-flash`, `typesafe/jev-1.13`, batches at most 20, concurrency at most three, and 30-second request timeouts. Source descriptions are not truncated to fit a request; oversized individual listings fail explicitly.
+`app/agent` and `app/advice` use `google/gemini-3.5-flash`. `app/selection` uses `typesafe/jev-1.13`, up to 20 listings and 30,000 UTF-16 units per serialized body, three workers and a 30-second request timeout. Source descriptions are not truncated to fit a request; oversized individual listings fail explicitly.
 
-Save runtime variables with Dokploy `application.saveEnvironment` without deploying. Preserve existing values and build settings; set `createEnvFile=false` because this Clojure image reads runtime environment variables and does not need a plaintext build-checkout `.env` file. `main` has auto-deploy enabled, so complete this preparation before pushing.
+Save runtime variables with Dokploy `application.saveEnvironment` without deploying. Preserve existing values and build settings; keep `createEnvFile=false`. Never supply credentials during the image build. The auto-deploy branch is `main`.
+
+## Migration and paid access
+
+Before the first authorized cutover, freeze writes and take consistent private SQLite snapshots of **both** databases with `.backup` or `VACUUM INTO`. Rehearse on copies. Startup imports missing conversations from `sessions` without updating v2 rows, adds monitor columns and preserves legacy schedules. Historical price snapshots without a currency are excluded from monetary aggregates. Old message controls expire: repeat the search rather than binding a number to an unseen listing. Pending conversations survive restart; a claimed in-flight job is not replayed after a crash.
+
+Keep sales off for the initial rollout. Verify the bot identity, migrated tracks, consent text and `/paysupport` contact before enabling sales. Free: 3 completed searches per Bishkek day and 1 daily watch. Pro: 30 per day, up to 10 watches, minimum interval 15 minutes. A confirmed empty result uses one search. Failed delivery and cancellation release the reservation. `/invite` credits both parties three extra searches after a new user's first nonempty result, up to ten friends. `/saved` compares the current page privately with a Widget, or a Rich table when unsupported.
+
+From a numbered Lalafo detail, “Поделиться” opens an ephemeral choice for the person who pressed it. The plain share contains only the public listing URL. Adding an invitation is optional; the sender still chooses a chat and confirms in Telegram. The invite link opens the bot without running a search. Existing users keep their active search and receive no new-user credit. Verify the two balances in `/invite` after the new user's first confirmed nonempty result, never merely after opening a link. At ten qualifying friends, sharing an item no longer offers a bonus.
+
+Validate checkout in Telegram's test environment before public sales. Access starts only on a matching successful XTR payment, never on invoice or pre-checkout. The same charge cannot grant access twice. With the correct `SESSION_DB_PATH`, inspect a settled payment using `bun app/refund.ts <user-id> <charge-id>`. Only a separately approved `--confirm` calls Telegram. Reconcile uncertain outcomes before retrying. Do not roll a paid bot back to stale snapshots: stop sales, reconcile outstanding Stars charges, retain the current ledger and plan restoration of new conversations and monitor edits first.
+
+Use `https://t.me/tapalakin_bot?start=pro` for the offer once released. Unlike plain `/start`, it keeps the current search. A successful payment never automatically repeats a blocked request. The same private topic can offer a copy button for a recent short request; the buyer decides whether to send it again.
+
+### Isolated Telegram Stars rehearsal
+
+Create a separate bot with BotFather in [Telegram's test network](https://core.telegram.org/bots/webapps#using-bots-in-the-test-environment). Use a test client and supply `TEST_BOT_TOKEN`, `TEST_PRO_STARS`, `TEST_SUPPORT_CONTACT` and the model credentials at runtime. Never reuse the real token. Run `bun run start:test` from the project root with no other poller for this test bot. This uses grammY's `/test/` API, separate databases under `data/telegram-test/<bot-id>/`, loopback listeners and no production gateway for Telegram. Model and marketplace calls remain real. The optional test profile command is `TELEGRAM_ENV=test bun run setup:telegram --apply`.
+
+In that bot open `/pro`, view terms, accept once and pay using test Stars. Check the new limit, confirm the original numbered selection still opens and enable a 15-minute watch. Inspect a refund with `bun run refund:test <user-id> <charge-id>` from the same directory. Only with operator approval, append `--confirm` and verify the balance and `/track` after refund. Test credentials without an explicit environment block normal startup.
+
+### Pilot and cost checks
+
+After release the owner can invite up to ten pilot users at once through `https://t.me/botinvite/tapalakin_bot`. Use this only with willing testers. Telegram's `write_access_allowed.inviter` opens the welcome screen for new private chats without a referral credit, an automatic search or a reset. Group tariff and invite buttons point the person who pressed them to the private bot, not to a public balance.
+
+In a fresh private chat with searches remaining, check the one-tap example. A repeated tap must not spend a second search. From a result select “Следить”, change the budget, then choose “Каждые 15 минут · Pro”. This shortcut appears only when sales are enabled. Accept the terms in the test bot, pay and use the receipt within 30 minutes of opening the offer. Verify the same budget, product and topic. No watch should exist until “Включить уведомления” is pressed. A restart, replacement or cancelled draft invalidates the shortcut, not a confirmed payment. Reopen “Следить” from the original results if the draft expired.
+
+For an existing daily v3 watch in a private chat, open `/track` and choose “Каждые 15 минут · Pro”. Payment leaves that daily interval unchanged. From the receipt choose the new frequency, or leave the existing one in place. Pro users can later select “Изменить частоту” in `/track`. Verify the original watch ID, budget and seen items after the change. A paused, deleted or revised watch must reject stale controls. Imported v2 schedules keep their existing policy.
+
+Run `SESSION_DB_PATH=/data/tapalakbot-sessions.db bun run sales [YYYY-MM-DD]` against an explicitly selected session database. It is read-only and defaults to today in Bishkek. Use `TELEGRAM_ENV=test` and the test token for the isolated ledger. Search counts follow the day of quota reservation. Stars are counted on payment and matched refund receipt dates separately, before fees. Investigate unmatched refunds separately. `currentSnapshot` always describes current access, referral bonuses and pending orders, even when reporting a past day. Created orders do not prove invoice delivery. The remaining breakdown separates reported USD costs of dialog and monitoring calls by service. Missing prices are not zero. The observed totals exclude hosting, unreported costs and any interrupted writes. They are not a payout, an invoice reconciliation or a profit estimate.
+
+Check [Telegram's developer terms, sections 6.2.4 and 6.2.6](https://telegram.org/tos/bot-developers#6-2-4-rewards-for-stars) before pricing. At the current reward rate of USD 0.013 per Star, private topics incur an additional non-refundable 15% on purchases, including subsequently refunded ones. A profile update does not switch off existing topics. Verify `getMe.has_topics_enabled` before enabling sales.
 
 ## Verification before release
 
 ```bash
-clojure -M -e "(require 'tapalakbot.bot 'tapalakbot.server) (println :compile-ok)"
-clojure -M:test
+bun install --frozen-lockfile --ignore-scripts
+bun run check
+bun run test
 node --test infra/gateway-edge/test/*.test.mjs
-clojure -M:run "дорожка для ходьбы до 15000"
+docker build -t tapalakbot-v3-local .
+bun run simulate "дорожка для ходьбы до 15000" "теперь до 10000"
 ```
 
 The terminal command is one-shot and must exit. An unavailable response is useful outage evidence, not a successful positive integration test.
@@ -128,10 +161,11 @@ With working credentials, exercise the real agent, Lalafo and JEV together. For 
 5. Set matching endpoints and secrets in Dokploy. Keep the webhook at the edge URL and `max_connections=1`; the VPS target is fixed inside the ingress function. Preserve the Telegram host entry, persisted volume, one replica and persisted stop-first update and rollback order.
 6. Release the verified source through the existing Dokploy application. Do not use obsolete standalone `docker run` or NixOS/systemd instructions.
 7. Check `/health`, `/ready`, Swarm task state and `getWebhookInfo` (edge URL, one connection, no growing queue). Expect no polling thread in webhook mode. Exercise an actual Telegram conversation and callback; `/ready` does not establish model validity or external delivery.
+8. Only when authorized to change the profile, run `bun run setup:telegram --apply` with the intended credentials. This sets the command menu, descriptions and callback mode, preserving existing topic settings. Only with separate approval of the non-refundable fee, append `--enable-topics-15pct` to enable private topics and the sidebar. Verify real clients, generation stop, topic ownership, a Widget and fallback, checkout, delivery and refund before enabling paid acquisition.
 
 Do not publish code or restart production merely because deterministic tests pass while model verification is blocked.
 
-## Observed verification
+## Historical verification (v2, not release evidence for v3)
 
 - Bot/server namespaces compiled; 120 deterministic tests / 470 assertions passed, including initial-search delivery and cached sorting through the actual Rich transport helper. The pinned shared harness previously passed its 17-test / 55-assertion suite.
 - Real one-shot CLI: compact electric walking treadmill under 15,000 KGS, 61 JEV candidates, 15 confirmed plus 38 uncertain matches, 8 rejected; first 20 cards stayed within budget and the process exited normally.

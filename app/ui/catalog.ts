@@ -1,0 +1,84 @@
+import type { Match, Results, Spec } from '../domain'
+import { control, esc, fitsRich, link, rich, view, webUrl, type Button } from './base'
+import { requested } from './facts'
+import { legacyRow, project, table } from './table'
+
+export type Sort = 'asc' | 'desc' | 'fit'
+const modes: Record<Sort, string> = { asc: 'Сначала дешевле', desc: 'Сначала дороже', fit: 'По соответствию' }
+const sortLabel: Record<Sort, string> = { asc: 'Цена ↑', desc: 'Цена ↓', fit: 'По соответствию' }
+function counts({ collection: c, selection: s }: Results) {
+  const facts = [`Собрано: ${c.raw}`, `проверено: ${s.inputCount}`, `подходят под запрос: ${s.acceptedCount}`, `отклонено: ${s.rejectedCount}`]
+  if (s.uncertainCount) facts.push(`требуют проверки: ${s.uncertainCount}`)
+  if (c.fxUnavailableSkipped) facts.push(`без курса не проверено: ${c.fxUnavailableSkipped}`)
+  if (c.truncated) facts.push('сбор ограничен')
+  if (c.failedQueries) facts.push('часть запросов к площадке не выполнена')
+  return `<details><summary>Как отбирали</summary><p>${facts.join(' · ')}.</p></details>`
+}
+export function emptyResult(results: Results, token: string) {
+  return view(`<h3>Пока нет подходящих объявлений</h3><p>Из проверенных вариантов ни один не подошёл. Можно изменить запрос или следить за новыми объявлениями.</p>${counts(results)}`, [control('r', token)('🔔 Следить за запросом', 'bell')])
+}
+/** cards is the entire sorted fit group; returned end is a local, exclusive cursor. */
+export function page(cards: Match[], start: number, offset: number, token: string, results: Results, sort: Sort, menu: boolean, back: boolean, legacy = false) {
+  if (!Number.isSafeInteger(start) || start < 0 || start >= cards.length || !Number.isSafeInteger(offset) || offset < 0) throw new RangeError('Invalid group cursor')
+  const fields = requested(results.spec.compareBy), first = start + offset + 1, label = cards[start]!.decision.fit === 'direct' ? 'Подходят под запрос' : 'С оговорками'
+  const header = (n: number) => `<b>${label}: ${cards.length}</b>${start > 0 || n < cards.length ? ` · № ${first}${n === 1 ? '' : '–' + (first + n - 1)}` : ''} · ${sortLabel[sort]}`
+  const btn = control('r', token)
+  const controls = (n: number) => {
+    const rows: Button[][] = [Array.from({ length: Math.min(n, 5) }, (_, i) => btn(`№ ${first + i}`, `n:${first + i}`))]
+    if (back || start + n < cards.length) rows.push([...(back ? [btn('‹ Назад', 'back')] : []), ...(start + n < cards.length ? [btn('Дальше ›', 'next')] : [])])
+    if (menu) for (const mode of ['asc', 'desc', 'fit'] as const) rows.push([btn((mode === sort ? '✓ ' : '') + modes[mode], mode)])
+    rows.push([btn(menu ? 'Скрыть порядок' : 'Порядок', 'menu'), btn('🔔 Следить', 'bell')])
+    return rows
+  }
+  const suffix = legacy ? '' : counts(results)
+  const hint = (n: number) => n > 5 ? 'Чтобы открыть карточку, пришлите её номер.' : ''
+  // No binary search: a longer prefix can *introduce* a common title and shrink the page.
+  // Bound the search with costs that no layout can remove (URL and minimum row structure).
+  let tags = 0, bytes = Buffer.byteLength(suffix)
+  const rows = []
+  for (let i = start; i < cards.length; i++) {
+    const c = cards[i]!, hasLink = webUrl(c.url)
+    tags += 4 + Number(hasLink)
+    bytes += hasLink ? Buffer.byteLength(esc(c.url)) : 0
+    if (legacy ? bytes > 4096 : tags > 499 || bytes > 32767) break
+    rows.push(project(c, fields, i + offset + 1))
+  }
+  if (legacy) {
+    const lines: string[] = []
+    let best = 0, length = 0
+    for (const row of rows) {
+      const line = legacyRow(row, fields), n = lines.length + 1, info = hint(n)
+      const lead = header(n) + '\n\n', foot = info ? '\n\n' + info : ''
+      length += Buffer.byteLength(line) + (lines.length ? 2 : 0)
+      // The final row may remove the header range; do not stop on an oversized nonfinal header alone.
+      if (length > 4096) break
+      lines.push(line)
+      if (length + Buffer.byteLength(lead + foot) <= 4096) best = n
+    }
+    if (best) {
+      const info = hint(best), html = `${header(best)}\n\n${lines.slice(0, best).join('\n\n')}${info ? '\n\n' + info : ''}`
+      return { ...view(html, ...controls(best)), end: start + best }
+    }
+  } else {
+    for (let n = rows.length; n; n--) {
+      const info = hint(n)
+      const html = table(n === rows.length ? rows : rows.slice(0, n), fields, header(n)) + (info ? `<p>${info}</p>` : '') + suffix
+      if (fitsRich(html)) return { ...view(html, ...controls(n)), end: start + n }
+    }
+  }
+  throw new RangeError('First listing cannot be delivered intact')
+}
+export function notification(cards: Match[], spec: Spec) {
+  if (!cards.length || cards.length > 5) throw new RangeError('Invalid notification batch')
+  const fields = requested(spec.compareBy)
+  let html = `<h3>Новые объявления</h3><p>${esc(spec.userWant)}</p>`, number = 0
+  for (const fit of ['direct', 'possible'] as const) {
+    const selected = cards.filter(c => c.decision.fit === fit)
+    if (!selected.length) continue
+    const rows = selected.map(c => project(c, fields, ++number))
+    html += table(rows, fields, `<b>${fit === 'direct' ? 'Подходят под запрос' : 'С оговорками'}: ${rows.length}</b>`)
+    const links = rows.filter(r => webUrl(r.card.url)).map(r => link(`№ ${r.number}`, r.card.url))
+    if (links.length) html += `<p>Открыть на Lalafo: ${links.join(' · ')}</p>`
+  }
+  return rich(html)
+}
