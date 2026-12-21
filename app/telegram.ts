@@ -1,10 +1,14 @@
 import { AbortController as ApiController } from 'abort-controller'
 import nodeFetch, { Headers as TransportHeaders, type RequestInfo, type RequestInit } from 'node-fetch'
 import { Bot, GrammyError, type Api } from 'grammy'
-import type { InlineKeyboardMarkup } from 'grammy/types'
+import type { InlineKeyboardMarkup, RichMessage } from 'grammy/types'
 import type { Owner } from './domain'
 
-export type View = { html:string; keyboard?: InlineKeyboardMarkup }
+export type View = {
+  html:string
+  keyboard?: InlineKeyboardMarkup
+  media?: { id:string; media:{ type:'photo'; media:string } }[]
+}
 export const token = () => crypto.randomUUID().replaceAll('-', '').slice(0, 20)
 export const escape = (text:string) => text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 export const plain = (text:string) => ({ html: `<p>${escape(text).replaceAll('\n','<br/>')}</p>` })
@@ -74,16 +78,21 @@ export class Chat {
 
   async edit(id:number, view:View, keyboardOnly=false, legacy=false) {
     const args = { reply_markup: view.keyboard }
+    let rich:RichMessage | undefined
     try {
       const response = keyboardOnly
         ? await this.api.editMessageReplyMarkup(this.owner.chatId, id, args)
-        : await this.api.editMessageText(this.owner.chatId, id, legacy ? view.html : { html: view.html },
+        : await this.api.editMessageText(this.owner.chatId, id, legacy ? view.html : {
+            html:view.html, media:view.media?.length ? view.media : undefined,
+          },
             legacy ? { ...args, parse_mode: 'HTML', link_preview_options: {is_disabled:true} } : args)
       if (response === true || response.message_id !== id) throw new Error('Edit not confirmed')
+      if ('rich_message' in response) rich = response.rich_message
     } catch (error) {
       if (!(error instanceof GrammyError && error.error_code === 400 && /message is not modified/i.test(error.description))) throw error
     }
     this.bind(id,view)
+    return rich
   }
 }
 

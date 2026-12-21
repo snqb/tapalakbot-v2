@@ -6,9 +6,10 @@ const evidenceScores: Record<string, number> = { strong: 20, moderate: 10, weak:
 const conditionScores: Record<string, number> = { new: 5, used: 3, damaged: -15, unknown: 0 }
 const riskScores: Record<string, number> = { none: 0, missing: -8, suspicious: -18, rental_period_missing: -8 }
 
-export function annotate(cards: Card[], answers: Record<string, Answer>, spec: Spec, bounded: boolean): Match[] {
+export function annotate(cards: Card[], answers: Record<string, Answer>, spec: Spec, bounded: boolean, start = 0, end = cards.length): Match[] {
   const selected: Match[] = []
-  cards.forEach((card, index) => {
+  for (let index = start; index < end; index++) {
+    const card = cards[index]!
     const choice = (kind: string) => {
       const answer = answers[`i${index}_${kind}`]
       if (!answer) throw new SelectionUnavailable('Jev response omitted an item answer')
@@ -22,7 +23,7 @@ export function annotate(cards: Card[], answers: Record<string, Answer>, spec: S
     if (rent === 'period_only' && (risk === 'missing' || risk === 'none')) risk = 'rental_period_missing'
     const textPrice = card.budgetTextEvidence != null
     const rentalLead = textPrice || rent === 'period_only' || risk === 'rental_period_missing'
-    if (fit === 'no' || evidence === 'missing' || rent === 'unverified' || (rentalLead && !spec.allowRentalLeads) || ['incompatible', 'price_conflict', 'rental_unconfirmed'].includes(risk)) return
+    if (fit === 'no' || evidence === 'missing' || rent === 'unverified' || (rentalLead && !spec.allowRentalLeads) || ['incompatible', 'price_conflict', 'rental_unconfirmed'].includes(risk)) continue
     const finalFit = fit === 'direct' && (textPrice || ['missing', 'suspicious', 'rental_period_missing'].includes(risk)) ? 'possible' : fit
     if (finalFit !== 'direct' && finalFit !== 'possible') throw new SelectionUnavailable('Jev fit is invalid')
     const warnings: string[] = []
@@ -38,6 +39,6 @@ export function annotate(cards: Card[], answers: Record<string, Answer>, spec: S
       + (conditionScores[condition] ?? 0)
       + (riskScores[risk] ?? 0)
     selected.push({ ...card, decision: { fit: finalFit, condition, evidence, risk, warnings, rank: score } })
-  })
-  return selected.sort((a, b) => (b.decision.rank ?? 0) - (a.decision.rank ?? 0))
+  }
+  return selected
 }

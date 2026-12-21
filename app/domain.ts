@@ -74,6 +74,9 @@ export function kgs(card: Card) {
 }
 export type Progress = (text: string) => void
 export interface Selection {
+  // A wide search can compare more offers than it examines in detail.
+  screenedCount?: number
+  photoCount?: number
   inputCount: number
   acceptedCount: number
   uncertainCount: number

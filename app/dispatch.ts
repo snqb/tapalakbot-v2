@@ -124,6 +124,7 @@ export class Dispatcher {
       await promise
     }
     await this.topics.drain()
+    await Promise.all(Array.from(this.dialogs.values(), state => state.dialog.conversation.catalog?.drain()))
   }
   prune() {
     const now = Date.now()

@@ -1,6 +1,6 @@
 type Quotes = { asOf: string; rates: Record<string, number> }
 export type KgsBounds = { priceMin?: number; priceMax?: number; asOf: string }
-let cache: { day: string; until: number; quotes?: Quotes } | undefined
+let cache: { day: string; until: number; quotes: Promise<Quotes | undefined> } | undefined
 
 function todayBishkek(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bishkek', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
@@ -19,17 +19,37 @@ function parseFeed(xml: string, today: string): Quotes | undefined {
   }
   return { asOf, rates }
 }
-export async function kgsBounds(currency: string, min?: number | null, max?: number | null) {
+async function load(day: string) {
+  try {
+    const response = await fetch('https://www.nbkr.kg/XML/daily.xml', { signal: AbortSignal.timeout(3000) })
+    if (response.ok) return parseFeed(await response.text(), day)
+  } catch { /* An unavailable rate is not a zero rate. */ }
+}
+
+function dailyQuotes() {
   const day = todayBishkek(), now = Date.now()
-  if (!cache || cache.day !== day || cache.until <= now) {
-    let quotes: Quotes | undefined
-    try {
-      const response = await fetch('https://www.nbkr.kg/XML/daily.xml', { signal: AbortSignal.timeout(3000) })
-      if (response.ok) quotes = parseFeed(await response.text(), day)
-    } catch { /* An unavailable rate is not a zero rate. */ }
-    cache = { day, until: now + (quotes ? 3600000 : 300000), quotes }
-  }
-  const rate = cache.quotes?.rates[currency]
-  if (!rate) return undefined
-  return { priceMin: min == null ? undefined : min * rate, priceMax: max == null ? undefined : max * rate, asOf: cache.quotes!.asOf }
+  if (cache && cache.day === day && cache.until > now) return cache.quotes
+  // Share only the public feed. Each search applies its own bounds below.
+  const entry = { day, until: now + 300_000, quotes: load(day) }
+  cache = entry
+  entry.quotes.then(quotes => { if (quotes) entry.until = now + 3_600_000 })
+  return entry.quotes
+}
+
+async function quotesForSearch(signal?: AbortSignal) {
+  if (!signal) return dailyQuotes()
+  signal.throwIfAborted()
+  // One cancelled search must not cancel another search's rate lookup.
+  const cancelled = Promise.withResolvers<never>()
+  const abort = () => cancelled.reject(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  try { return await Promise.race([dailyQuotes(), cancelled.promise]) }
+  finally { signal.removeEventListener('abort', abort) }
+}
+
+export async function kgsBounds(currency: string, min?: number | null, max?: number | null, signal?: AbortSignal): Promise<KgsBounds | undefined> {
+  const quotes = await quotesForSearch(signal)
+  const rate = quotes?.rates[currency]
+  if (!quotes || !rate) return undefined
+  return { priceMin: min == null ? undefined : min * rate, priceMax: max == null ? undefined : max * rate, asOf: quotes.asOf }
 }

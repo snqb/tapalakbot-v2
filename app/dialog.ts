@@ -113,6 +113,7 @@ export class Dialog {
       if (action === 'start' || action === 'reset') {
         chat.reset()
         this.alerts = new Alerts(); this.saved = new Saved(); this.panel = new PlanPanel()
+        this.conversation.catalog?.retire()
         this.conversation.catalog = undefined
         session.history = []; delete session.request; delete session.advice
         return await this.welcome(chat,remaining,name)

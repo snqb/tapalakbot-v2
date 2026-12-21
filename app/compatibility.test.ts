@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { Store } from './store'
 import { reconcile } from './search'
 import { collect } from './market'
-import { enrich } from './comparison'
+import { comparison } from './comparison'
 import type { Match } from './domain'
 
 function match(n:number):Match {
@@ -51,7 +51,7 @@ test('replace and clear textual budget; missing comparison values cannot replace
       expect(r.candidates.map(c=>c.price)).toEqual([14000])
     }
     expect((await collect({...request,priceMax:5000})).candidates).toEqual([])
-    await enrich([source],['ОЗУ'])
+    await comparison(['ОЗУ'])!.finish([source])
     expect(source.comparisonParams).toEqual([{name:'ОЗУ',value:'16 ГБ'}])
     expect(source.price).toBe(14000)
     expect(source.params).toBeUndefined()

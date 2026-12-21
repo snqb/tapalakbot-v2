@@ -97,6 +97,7 @@ export class Conversation {
         session.request = previous
         session.advice = previousAdvice
       }
+      if (previousCatalog !== this.catalog) previousCatalog?.retire()
       this.settle(hold)
     }
   }

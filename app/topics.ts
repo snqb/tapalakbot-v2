@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite'
 import type { Api } from 'grammy'
 import type { Message } from 'grammy/types'
 import { owner, type Owner, type TopicHint } from './domain'
+import { parseBudget } from './market/budget'
 import { apiTimeout } from './telegram'
 
 // The general topic is 1. Only the actual sender in their private bot chat can opt in.
@@ -16,7 +17,8 @@ export function privateTopic(msg:Message) {
 function caption(value:string) {
   const match = /^(\p{Extended_Pictographic}\uFE0F?) +([\p{L}\d][\p{L}\d -]{1,39})$/u.exec(value.normalize('NFKC').trim())
   if (!match) return
-  const name = match[2]!.replace(/ +/g, ' ')
+  // A model may copy the current budget into a title that outlives refinements.
+  const name = parseBudget(match[2]!).query
   if (!/\p{L}/u.test(name) || name.split(' ').length > 5 || /\d(?:[ -]*\d){5}/u.test(name)) return
   return { emoji: match[1]!, name }
 }

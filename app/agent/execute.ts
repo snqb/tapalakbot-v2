@@ -27,7 +27,7 @@ export class Executor {
   readonly advice: Advice
   constructor(readonly ctx: TurnContext) {
     this.results = ctx.cached
-    this.advice = createAdvice()
+    this.advice = createAdvice({ signal: ctx.signal })
   }
 
   async run(name: ToolName, input: unknown): Promise<unknown> {

@@ -48,6 +48,14 @@ test('first Gemini call titles the owned topic while search is pending; a pendin
   expect(f.all('getForumTopicIconStickers')).toHaveLength(1)
 },2500)
 
+test('a budget copied by Gemini does not become a permanent topic name',async () => {
+  const f = topicFixture(), {post,send} = f.start(), t = thread(55)
+  f.behavior.topic = '🏃 Беговая дорожка до 15000 сом'
+  await post(t.created)
+  await send(t.text('Найди беговую дорожку до 15000 сом'))
+  expect(f.all('editForumTopic')).toEqual([{chat_id:77,message_thread_id:55,name:'🏃 Беговая дорожка'}])
+})
+
 test('a pending private request survives restart; no match uses exactly one emoji, edits stay in their chat',async () => {
   const f = topicFixture(), paused = f.start(0), office = thread(32), car = thread(32,91)
   f.behavior.topic = '🏢 Офис в Бишкеке'

@@ -1,15 +1,17 @@
+import { GalleryUpload } from './gallery-delivery'
 import { kgs, type Match, type Results, type Session, type Spec, type Visible } from './domain'
-import { page, emptyResult } from './ui'
+import { page, emptyResult, type CatalogPage } from './ui/catalog'
 import { type Chat, rejected, unsupported, token, type View } from './telegram'
 
 export type AlertOrigin = { taskId:string; spec:Spec; seedIds:string[] }
 type Mode = 'asc' | 'desc' | 'fit'
 type Cursor = {
   token:string; cards:Match[]; start:number; end:number; history:number[]
-  menu:boolean; sort:Mode; view:View
+  menu:boolean; sort:Mode; view:CatalogPage
 }
 type Group = {
   id:number; offset:number; legacy:boolean; source:Match[]; current:Cursor
+  upload?: GalleryUpload
   pending?: { action:string; cursor:Cursor }
 }
 const searchTTL = 30 * 60_000
@@ -26,6 +28,10 @@ function sorted(cards: Match[], mode:Mode) {
 
 export function offers(view: View, action: string) {
   return Boolean(view.keyboard?.inline_keyboard.some(row => row.some(btn => 'callback_data' in btn && btn.callback_data === action)))
+}
+
+function table(view: CatalogPage): View {
+  return view.tableHtml ? { html:view.tableHtml, keyboard:view.keyboard } : view
 }
 
 // Each message is a separate document. Only a confirmed edit (or a callback proving
@@ -45,6 +51,7 @@ export class Catalog {
   }
   expire(now:number) {
     if (now - this.created >= searchTTL && this.results.candidates.length) {
+      this.retire()
       this.groups = []
       this.results = { ...this.results, candidates: [], cards: [] }
     }
@@ -67,6 +74,16 @@ export class Catalog {
     if (view.end <= start || view.end > cards.length) throw new Error('Invalid page')
     return { cards, start, end:view.end, history, token:key, sort, menu, view }
   }
+  retire() {
+    for (const group of this.groups) group.upload?.pause()
+  }
+  async drain() {
+    await Promise.all(this.groups.map(group => group.upload?.running))
+  }
+  private photos(chat:Chat, group:Group) {
+    group.upload = group.current.view.gallery ? new GalleryUpload(chat, group.id) : undefined
+    group.upload?.resume(group.current.view)
+  }
   async deliver(chat:Chat, session:Session) {
     const recommendations: Visible[] = []
     this.sync(session)
@@ -81,7 +98,7 @@ export class Catalog {
       if (!source.length) continue
       const cards = sorted(source, 'asc')
       let legacy = false, current = this.render(cards, 0, offset, [], false), id:number
-      try { id = await chat.send(current.view) }
+      try { id = await chat.send(table(current.view)) }
       catch (error) {
         if (!unsupported(error)) throw error
         legacy = true
@@ -95,6 +112,8 @@ export class Catalog {
       })
       offset += source.length
     }
+    // Neither group's first useful result waits for Telegram's image fetches.
+    for (const group of this.groups) this.photos(chat, group)
     return recommendations
   }
   private propose(group:Group, action:string) {
@@ -113,9 +132,12 @@ export class Catalog {
     const group = this.groups.find(g => g.id === id)
     if (!group) return false
     if (group.pending?.cursor.token === key && offers(group.pending.cursor.view, data)) {
+      const menu = group.pending.action === 'menu'
       group.current = group.pending.cursor
       group.pending = undefined
       this.sync(session)
+      if (menu) group.upload?.resume(group.current.view)
+      else this.photos(chat, group)
     }
     if (group.current.token !== key || !offers(group.current.view, data)) return false
     if (group.pending && group.pending.action !== action) return false
@@ -123,12 +145,19 @@ export class Catalog {
     if (action === 'n') return this.rows.find(row => row.number === Number(number)) ?? false
     const cursor = group.pending?.cursor ?? this.propose(group, action)
     if (!cursor) return false
+    // Read-only actions above never have to wait. Only another edit to this
+    // particular message must fence the current photo chunk.
+    await group.upload?.pause()
     try {
-      await chat.edit(id, cursor.view, action === 'menu', group.legacy)
+      if (action === 'menu') await chat.edit(id, cursor.view, true, group.legacy)
+      else await chat.edit(id, table(cursor.view), false, group.legacy)
       group.current = cursor
       group.pending = undefined
+      if (action === 'menu') group.upload?.resume(cursor.view)
+      else this.photos(chat, group)
     } catch (error) {
       if (!rejected(error)) group.pending = { action, cursor }
+      else if (!group.pending) group.upload?.resume(group.current.view)
       return false
     } finally { this.sync(session) }
     return true
