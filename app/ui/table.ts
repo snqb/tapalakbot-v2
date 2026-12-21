@@ -75,7 +75,7 @@ function formatFact({ label, value }: Fact) {
   return `${label}: ${valueText(value)}`
 }
 export function legacyRow(row: Row, fields: string[]) {
-  const facts = row.slots.flatMap((v, i) => v ? [formatFact(v)] : knownName(fields[i]!) ? [`${fields[i]}: нет данных`] : [])
+  const facts = row.slots.flatMap((v, i) => v ? [`${v.label}: ${valueText(v.value)}`] : knownName(fields[i]!) ? [`${fields[i]}: нет данных`] : [])
   const notes = [...facts, row.inlineState, row.summary, ...row.notes].filter(Boolean)
   return `<b>${row.number}. ${esc(row.price)}</b> · ${link(row.title, row.card.url)}${notes.length ? '\n' + esc(notes.join(' · ')) : ''}`
 }

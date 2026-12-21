@@ -23,6 +23,7 @@ test('show the price outside the table and link the specific model from a seller
     expect(html).toContain('Батарея держит два часа.')
     expect(html).toContain('Есть трещина на корпусе.')
   }
+  expect(render(card, true)).toContain('Процессор: Intel Core i5-8350U')
   expect(card).toEqual(original)
 })
 
@@ -59,6 +60,9 @@ test('a feed category gives way to the model, not at the expense of distinguishi
   for (const out of [html, detail(tablet, 1, 'd').html, favorites([tablet], 'f').html]) {
     expect(out).toContain('64 ГБ')
     expect(out).toContain('царапины')
+  }
+  for (const out of [detail(tablet, 1, 'd').html, favorites([tablet], 'f').html]) {
+    expect(out).toContain('память 64 ГБ')
   }
 })
 
