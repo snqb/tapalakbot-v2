@@ -1,0 +1,15 @@
+@font-face{font-family:Onest;src:url(fonts/onest.woff2);font-weight:100 900;font-display:swap}
+@font-face{font-family:Caveat;src:url(fonts/caveat.woff2);font-weight:700;font-display:swap}
+:root{--paper:#fff9e9;--ink:#191813;--orange:#ff622a;--lilac:#c2abff;--pen:#cf3e10}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font-family:Onest,Arial,sans-serif;background:var(--paper)}
+body:after{content:'';position:fixed;inset:0;pointer-events:none;background:url(grain.png);opacity:.065;mix-blend-mode:multiply;z-index:5}
+a{color:inherit;text-decoration:none}
+h1,h2,h3,p{margin:0}
+button{border:0;font:inherit;background:none;color:inherit;cursor:pointer;padding:0}
+.logo{display:inline-flex;align-items:center;letter-spacing:-.078em;font-weight:900;gap:.22em;line-height:1}
+.logo img{width:1.39em;transform:rotate(-8deg)}
+.hand{font:700 1em/.94 Caveat,cursive;letter-spacing:-.03em}
+.ink{display:inline-block;transform:rotate(-4deg);position:relative;color:var(--pen);white-space:nowrap}
+.ink svg{position:absolute;width:88%;left:10%;top:97%;height:.23em}
+.plane{width:1.45em;height:1.45em;flex-shrink:0}

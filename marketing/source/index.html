@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c2abff">
+  <title>Тапалак — поиск на Lalafo в Кыргызстане через Telegram</title>
+  <link rel="icon" href="portrait.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="sky">
+    <header class="width">
+      <div class="logo"><img src="portrait.svg" alt="">Тапалак</div>
+      <div class="place">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>
+        Кыргызстан
+      </div>
+      <a class="bot" href="https://t.me/tapalakin_bot" target="_blank" rel="noreferrer"><img src="plane.svg" alt="Telegram: ">@tapalakin_bot</a>
+    </header>
+    <main class="width">
+      <div class="pitch">
+        <h1>Поиск на Lalafo</h1>
+        <div class="hand call" lang="ky">Тапкан тапалак!</div>
+        <p>Ищите объявления в Кыргызстане через Telegram. Бот&nbsp;Тапалак сравнит описания, покажет цены, ссылки и&nbsp;оговорки.</p>
+        <div class="rush"><img class="pilot" src="run.svg" alt="Тапалак, щенок кыргызского тайгана в оранжевом платке, мчится по следу"></div>
+      </div>
+      <section aria-labelledby="title" class="sheet">
+        <h2 id="title">Что ищете?</h2>
+        <div class="choices" role="group" aria-label="Выберите пример или напишите своё">
+          <button aria-pressed="true" aria-label="Пример: Ноутбук">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 16V5h16v11M2 19l2-3h16l2 3Z"/></svg>Ноутбук
+          </button>
+          <button aria-pressed="false" aria-label="Пример: Велосипед">
+            <svg aria-hidden="true" viewBox="0 0 28 24"><circle cx="6" cy="16" r="4.5"/><circle cx="22" cy="16" r="4.5"/><path d="M6 16l5-9 5 9H6M10 5l1 2h8m-11-2h4m4 11 3-9m-2-4h2l3 13"/></svg>Велосипед
+          </button>
+          <button aria-pressed="false" aria-label="Своё сообщение">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21l1-5L17 3q1-1 2 0l2 2q1 1 0 2L8 20ZM14 6l4 4"/></svg>Своё
+          </button>
+        </div>
+        <label for="message" class="note hand">Можно править
+          <svg aria-hidden="true" viewBox="0 0 42 72"><path d="M4 3Q50 10 23 68L18 54M23 68L35 58"/></svg>
+        </label>
+        <textarea id="message" aria-describedby="steps" aria-label="Ваш запрос для бота" autocomplete="off" spellcheck="false" placeholder="Например: ищу диван в Караколе до 12 000 сом, с доставкой.">Ищу рабочий ноутбук для учёбы в Оше до 25 000 сом. Не на запчасти.</textarea>
+        <div class="actions">
+          <button id="copy"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="14" rx="2"/><path d="M5 16H4q-2 0-2-2V4q0-2 2-2h10q2 0 2 2v1"/></svg><span>Скопировать</span></button>
+          <a href="https://t.me/tapalakin_bot" target="_blank" rel="noreferrer"><img src="plane.svg" alt="" class="plane">В Telegram</a>
+        </div>
+        <p id="steps" role="status" aria-live="polite"></p>
+        <div class="example" aria-live="polite">
+          <article>
+            <img src="laptop.svg" alt="">
+            <div><h3>Пример с ноутбуком</h3>
+              <p>В описании — <b>«только на запчасти»</b>. Вы просили рабочий ноутбук, поэтому бот пропустит это объявление.</p></div>
+          </article>
+          <article hidden>
+            <img src="bell.svg" alt="">
+            <div><h3>Пример с велосипедом</h3>
+              <p>Подходящих пока нет. Нажмите в боте «Следить за запросом», затем «Включить уведомления».</p></div>
+          </article>
+          <article hidden>
+            <img src="portrait.svg" alt="">
+            <div><h3>Что важно именно вам?</h3>
+              <p>Добавьте город, бюджет или условие. Например, «с доставкой». Варианты с оговорками бот покажет отдельно.</p></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+  <footer class="width">
+    <p>Тапалак — неофициальный Telegram-бот, независимый от Lalafo.<br> Бот сравнивает описания. Сам товар проверяете вы.</p>
+    <details>
+      <summary>Как включить уведомления?</summary>
+      <p>Если ничего не нашлось, нажмите в боте «Следить за запросом». Под подборкой — «Следить». Проверьте настройки и нажмите «Включить уведомления». Обычно бот проверяет новые объявления раз в день.</p>
+    </details>
+  </footer>
+  <script src="editor.js"></script>
+</body>
+</html>

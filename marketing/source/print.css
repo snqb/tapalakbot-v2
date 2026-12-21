@@ -1,0 +1,134 @@
+body:after{content:none}
+main{width:1080px;height:1350px;background:var(--lilac);overflow:hidden;position:relative;isolation:isolate;color:#191820;line-height:1.14;font-size:49px;font-weight:550;letter-spacing:-.035em}
+main:after{content:'';position:absolute;inset:0;pointer-events:none;background:url(../brand/grain.png);opacity:.09;mix-blend-mode:multiply;z-index:8}
+main>*{position:absolute}
+.cream{background:var(--paper)}
+.gold{background:#ffd05e}
+.city{bottom:-22px;left:-4%;width:108%;min-width:1530px;z-index:-1}
+.logo{font-size:68px;gap:.13em}
+.logo img{width:1.56em}
+.handle{display:flex;align-items:center;gap:.36em;font-size:54px;font-weight:820;letter-spacing:-.054em;white-space:nowrap}
+.handle img{width:1.36em;padding:.22em;border-radius:50%;background:#191820}
+.hand{letter-spacing:-.03em;white-space:nowrap;position:absolute;font-family:Caveat,Onest,sans-serif;transform:rotate(-4deg)}
+.slogan:after{content:'';position:absolute;left:1%;height:.22em;width:99%;bottom:-.21em;background:url(underline.svg) center / 100% 100% no-repeat}
+.race{aspect-ratio:990/555;background:url(rush.svg) center/contain no-repeat}
+.race img{position:absolute;width:90.9%;left:4%;transform:rotate(-4deg)}
+.torn:before{content:'';position:absolute;width:100%;height:24px;top:-23px;left:0;background:inherit;clip-path:polygon(0 41%,5% 60%,11% 20%,16% 47%,20% 32%,23% 46%,33% 14%,45% 56%,52% 28%,56% 58%,65% 18%,68% 34%,76% 17%,84% 67%,93% 16%,95% 40%,100% 12%,100% 100%,0 100%)}
+.torn{background:var(--paper);width:100%;bottom:0}
+.qr{background:white;padding:18px;border:5px solid;border-radius:22px;box-shadow:10px 10px;display:flex;z-index:10}
+.qr img{width:396px;height:396px;image-rendering:pixelated}
+.title{font-size:104px;line-height:1;letter-spacing:-.052em;font-weight:875}
+#avatar{width:1024px;height:1024px}
+#avatar img{width:85%;top:12%;left:7.5%;transform:rotate(-8deg);filter:url(#sticker)}
+#cover{width:1200px;height:630px}
+#cover .logo{top:48px;left:56px;font-size:63px}
+#cover .race{width:650px;right:15px;top:137px}
+#cover .city{bottom:10px;left:-188px}
+#cover .hand{top:190px;left:54px;font-size:79px}
+#cover .title{left:57px;top:331px;font-size:54px;letter-spacing:-.051em;line-height:1.08}
+#cover .torn{height:103px}
+#cover .handle{bottom:24px;left:58px;font-size:47px}
+#card{width:1050px;height:600px}
+#card .qr{right:58px;top:51px}
+#card .logo{left:44px;top:34px;font-size:67px}
+#card .race{width:502px;left:21px;top:230px}
+#card .title{font-size:38px;left:45px;top:156px;letter-spacing:-.05em}
+#card .handle{bottom:27px;right:85px;font-size:44px}
+#card .hand{font-size:60px;left:52px;bottom:33px}
+#a4{width:1654px;height:2339px}
+#a4 .logo{top:83px;left:92px;font-size:102px}
+#a4 .handle{top:100px;right:104px;font-size:67px}
+#a4 .title{font-size:200px;top:320px;left:92px}
+#a4 .slogan{font-size:190px;left:92px;top:549px}
+#a4 .race{width:1040px;left:450px;top:752px}
+#a4 .city{bottom:906px;width:2440px;left:-160px}
+#a4 .torn{height:978px}
+#a4 .brief{left:100px;top:1446px;width:875px;font-size:66px;line-height:1.13}
+#a4 .brief b{font-size:76px;font-weight:850;display:block;letter-spacing:-.06em;margin-bottom:27px}
+#a4 .brief p{font-size:43px;line-height:1.2;margin-top:31px}
+#a4 .qr{top:1430px;right:108px;padding:25px}
+#a4 .hint{font-size:67px;top:1910px;right:120px}
+.strips{bottom:0;width:100%;height:320px;border-top:4px dashed;display:flex;justify-content:center;padding:0 30px}
+.strips span{writing-mode:vertical-rl;transform:rotate(180deg);font-size:35px;font-weight:810;letter-spacing:-.04em;border-left:3px dashed;flex:auto;display:flex;align-items:center;justify-content:center}
+.strips span:last-child{border-right:3px dashed}
+.lilac{background:var(--lilac)}
+.feed .logo,.story .logo{top:60px;left:56px;font-size:60px}
+.feed .handle,.story .handle{top:69px;right:62px;font-size:46px}
+.feed .title,.story .title{top:208px;left:61px}
+.feed .torn{height:137px;display:flex;padding:0 65px;align-items:center;justify-content:space-between;font-size:56px;letter-spacing:-.046em}
+.feed .torn span{font:700 53px Caveat;transform:rotate(-5deg)}
+strong{font-weight:830;letter-spacing:-.048em}
+.tape{border:6px solid;box-shadow:13px 14px 0;border-radius:19px;background-color:var(--paper);padding:65px 56px 52px}
+.tape:before{content:'';background:#ffd14ff2;opacity:.9;position:absolute;width:32%;height:70px;top:-38px;left:33%;transform:rotate(-4deg);clip-path:polygon(0 2%,100% 0,98% 18%,100% 28%,98% 41%,100% 52%,98% 68%,99% 79%,97% 91%,99% 100%,0 98%,2% 88%,0 77%,2% 68%,1% 55%,3% 43%,0 32%,2% 24%)}
+.tape.lilac{background:var(--lilac)}
+mark{color:inherit;background:linear-gradient(-2deg,transparent 8%,#ffda67 9% 79%,transparent 80%);font-weight:740}
+.tape small{font:700 60px/.9 Caveat;display:block;color:#b33510;margin-bottom:27px}
+#slide-1 .title{font-size:134px;line-height:1}
+#slide-1 .hand{top:489px;left:72px;font-size:107px}
+#slide-1 .track{top:671px;width:751px;left:13px}
+#slide-1 .study{width:323px;top:890px;right:28px;transform:rotate(-7deg)}
+#slide-1 .rays{top:821px;right:168px;width:77px}
+#slide-1 .city{bottom:85px;left:-270px}
+#slide-2 .tape{top:525px;left:70px;width:930px;transform:rotate(-2deg);font-size:51px}
+#slide-2 .hand{left:311px;top:860px;font-size:55px;transform:rotate(-3deg)}
+.reject{top:948px;left:62px;width:950px;display:flex;gap:38px;font-size:42px;align-items:center}
+.reject img{width:240px}
+.reject strong{font-size:56px}
+.reject p{margin-top:12px}
+#slide-3 .hand{top:212px;left:63px;font-size:147px}
+#slide-3 .look{width:400px;top:493px;right:3px;transform:scaleX(-1) rotate(-17deg)}
+#slide-3 .tape{top:469px;left:62px;transform:rotate(-3deg);width:635px;font-size:43px;padding:50px 46px 42px}
+#slide-3 .tape p{line-height:1.17;margin-top:32px}
+#slide-3 .tape strong{font-size:69px;line-height:1.03;display:block}
+.conclusion{top:984px;left:67px;width:947px;font-size:52px}
+#bike .title{font-size:122px;line-height:1.03}
+#bike .hand{left:67px;top:492px;font-size:80px}
+#bike .bike{width:534px;left:63px;top:592px;transform:rotate(-5deg)}
+#bike .look{width:457px;right:27px;top:500px;transform:scaleX(-1) rotate(16deg)}
+#bike .torn{display:block;height:365px;padding-top:35px;font-size:45px;line-height:1.17;letter-spacing:-.025em}
+#bike .torn strong{font-size:65px}
+#bike .torn p{margin-top:16px;font-size:44px}
+#slide-1 .slogan:after{bottom:-.36em}
+.story{height:1920px}
+.story .logo{top:256px}
+.story .handle{top:266px}
+.story .title{top:411px;font-size:130px;line-height:1.03}
+.story .torn{height:500px;padding:47px 68px 0;font-size:56px;line-height:1.16;font-weight:540}
+.story .tape{width:918px;left:77px;transform:rotate(-3deg);font-size:59px;padding:58px 51px 53px;line-height:1.17}
+.story .check{left:68px;top:1293px;width:935px;font-size:56px;line-height:1.21}
+.story .torn .hand{top:36px;left:67px;font-size:84px}
+.story .city{bottom:345px;width:1880px;left:-390px}
+#laptop-1 .race{top:865px;left:81px;width:874px}
+#laptop-1 .slogan{top:705px;left:72px;font-size:126px}
+#laptop-1 .torn p{font-size:53px}
+#laptop-2 .title{font-size:111px}
+#laptop-2 .tape{top:711px;transform:rotate(-2deg);font-size:56px;padding-block:52px 39px}
+#laptop-2 .track{width:514px;left:122px;top:1055px}
+#laptop-2 .broken{width:252px;right:110px;top:1125px}
+#laptop-2 .torn{font-size:54px}
+#laptop-3 .title{font-size:124px}
+#laptop-3 .tape{top:759px;font-size:48px;padding-block:45px}
+#laptop-3 .tape img{position:absolute;width:296px;right:41px;top:59px;transform:rotate(10deg)}
+#laptop-3 .tape strong{display:block;font-size:69px;line-height:1.02}
+#laptop-3 .tape p{border-top:4px dashed #968c7b;margin-top:31px;padding-top:29px}
+#laptop-3 .torn,#bike-3 .torn{height:404px}
+#laptop-3 .check{top:1320px}
+#bike-1 .slogan{top:705px;left:70px;font-size:113px}
+#bike-1 .bike{width:682px;top:860px;left:199px;transform:rotate(-9deg)}
+#bike-1 .rays{width:108px;top:804px;left:705px;transform:rotate(14deg)}
+#bike-1 .torn{height:535px;padding-top:26px;font-size:51px}
+#bike-1 .torn strong{font-size:57px}
+#bike-1 .torn p{margin-top:15px}
+#bike-2 .title{font-size:141px}
+#bike-2 .hand{left:68px;top:584px;font-size:84px;color:#b93710}
+#bike-2 .track{width:668px;top:712px;left:47px}
+#bike-2 .bell{width:280px;right:60px;top:858px}
+#bike-2 .torn{height:724px;font-size:57px}
+#bike-2 .torn p+p{margin-top:37px;padding-top:34px;border-top:4px dashed #655487}
+#bike-3 .title{font-size:114px}
+#bike-3 .look{top:699px;left:125px;width:510px;transform:rotate(-6deg);filter:url(#sticker)}
+#bike-3 .bell{width:305px;top:769px;right:120px}
+#bike-3 .tape{top:1104px;font-size:53px;transform:rotate(-2deg);padding:40px 39px 34px;text-align:center}
+#bike-3 .tape strong{font-size:59px}
+#bike-3 .check{font-size:46px;top:1354px}
+#bike-3 .torn .hand{font-size:111px;top:23px;left:225px}
