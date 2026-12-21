@@ -122,6 +122,18 @@ export class Dialog {
       if (action === 'prices') return await prices(chat,monitor,arg)
       if (action) return await this.navigate(chat,session,manage,action === 'tracking' ? 'track' : action,pro)
       if (await this.alerts.input(chat,text,pro,session,!!plans.price)) return
+      // Like a single listing number, this is an explicit control. Prose and
+      // follow-up requests still belong to the conversation agent.
+      const pair = /^[№#]?\s*(\d{1,3})\s+и\s+[№#]?\s*(\d{1,3})$/iu.exec(text)
+      if (pair) {
+        const request = session.request
+        const visible = this.conversation.catalog?.visible(request?.taskId)
+        const a = visible?.find(row => row.number === Number(pair[1]))
+        const b = visible?.find(row => row.number === Number(pair[2]))
+        if (!request || !a || !b) return await chat.send(plain('Для сравнения нужны два номера из текущей выдачи. Проверьте номера или повторите поиск.'))
+        if (a.id === b.id) return await chat.send(plain('Это одно объявление. Пришлите два разных номера.'))
+        return await chat.send(ui.comparePair(a, b, request))
+      }
       if (/^#?\d{1,3}$/.test(text)) {
         const row = this.conversation.catalog?.visible(session.request?.taskId).find(c => c.number === Number(text.replace('#','')))
         if (row) return await this.saved.open(chat,store,row,row.number,session.request?.compareBy)

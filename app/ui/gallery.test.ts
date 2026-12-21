@@ -36,8 +36,8 @@ test('only safe original first photos are shown; duplicates and gaps keep their 
   cards[5]!.images = ['https://img5.lalafo.com:8443/x.jpg']
   cards[6]!.images = ['https://img5.lalafo.com/\nignored.jpg']
   const v = page(cards,0,9,'one',found,'asc',false,false)
-  const table = v.html.match(/<table[\s\S]*?<\/table>/)![0]
-  expect(table).not.toContain('<img'); expect(table).toContain('1\u202f007')
+  const table = v.html.split('<details>')[0]!
+  expect(table).not.toContain('<img'); expect(table).toContain('<b>1\u202f007 сом</b>')
   expect(v.html).toContain('<details><summary>Фото объявлений · 3 из 8</summary>')
   expect(figures(v.html)).toEqual([[common.replace('&','&amp;'),cards[0]!.url,10],[picture('8'),cards[7]!.url,17]])
   expect(v.html).toContain(`<p><a href="${cards[2]!.url}">Объявление № 12</a> · то же фото, что у № 10.`)
@@ -51,6 +51,7 @@ test('all safe photos remain reachable across media, byte and tag boundaries; no
   for (const boundary of ['media','bytes','tags']) {
     const found = pool(81), cards = found.cards
     if (boundary === 'media') for (const c of cards) c.params = undefined
+    if (boundary === 'tags') found.spec = {...found.spec, compareBy:['Цвет']}
     if (boundary === 'bytes') for (const c of cards) c.images[0] += '?' + 'x&'.repeat(320)
     for (let start = 0; start < cards.length;) {
       const v = page(cards,start,131,'page',found,'asc',false,start>0)
@@ -90,7 +91,7 @@ test('both tables and number bindings are usable while photos wait; a new page f
   await blocked.promise
   const [direct,possible] = d.all('sendRichMessage') as [Call,Call]
   for (const send of [direct,possible]) {
-    expect(send.body.rich_message!.html).toContain('<table')
+    expect(send.body.rich_message!.html).toMatch(/<b>1 0\d\d сом<\/b> · <a href=/)
     expect(send.body.rich_message!.html).not.toContain('<img')
     expect(send.body.message_thread_id).toBe(29)
   }

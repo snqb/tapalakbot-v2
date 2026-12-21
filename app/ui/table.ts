@@ -1,6 +1,7 @@
 import type { Match } from '../domain'
-import { amount, esc, link, money, titleOf, unit } from './base'
-import { detailFacts, knownName, parameters, valueText, type Fact } from './facts'
+import { esc, link, money } from './base'
+import { detailFacts, knownName, valueText, type Fact } from './facts'
+import { displayFacts } from './description'
 import { brief, officeTitle, repeats } from './brief'
 import { guidance, missing, sellerDetail, sourceCondition, uncertain, unknown, weak } from './guidance'
 import { projectTitle, titleLayout, type Projection } from './titles'
@@ -11,34 +12,72 @@ interface Row extends Projection {
   slots: (Fact | undefined)[]
   notes: string[]
   summary?: string
+  inlineState?: string
   office?: ReturnType<typeof officeTitle>
-  rental: boolean
-  digits: string | null
-  currency: string | null
   price: string
 }
-export function project(c: Match, fields: string[], number: number, rental = false): Row {
-  const params = parameters(c), title = titleOf(c), notes = guidance(c)
+export const comparable = /^(?:модель|озу|процессор|ssd|hdd|память|накопитель|видеокарта|экран|дисплей|диагональ|батарея|аккумулятор|состояние аккумулятора|гарантия|пробег|порт[ы]?|скорость|диапазон|мощность|размер|комплектация|год|коробка передач|привод|топливо|площадь|этаж)$/iu
+
+export function project(c: Match, fields: string[], number: number, rental = false, display = displayFacts(c)): Row {
+  const { title, params, detail, defect, attributes, fullTitle:heading } = display
+  const notes = guidance(c)
+  if (defect && !notes.some(note => repeats(note, defect))) notes.push(`«${defect}»`)
   const slots = fields.map(f => params.get(f))
-  const compare = slots.some(Boolean) || fields.some(knownName)
   const office = officeTitle(title)
-  let summary: string | undefined
-  if (!compare) {
-    const quote = notes.some(s => s.startsWith('«')) ? undefined : sellerDetail(c)
-    summary = brief(title, detailFacts(c, params), rental, quote)
-    const state = sourceCondition(c)
-    if (!summary && state && !notes.includes(state) && !repeats(title, state)) summary = state
+  const extra: string[] = []
+  const kit = params.get('комплектация')
+  if (kit && !fields.includes('комплектация') && !repeats(heading, kit.value)) extra.push(formatFact(kit))
+  const remaining = 4 - slots.filter(Boolean).length
+  for (const [name, fact] of params) {
+    if (extra.length >= remaining) break
+    if (fact === kit || fields.includes(name) || repeats(heading, fact.value)) continue
+    if (!comparable.test(name)) continue
+    extra.push(formatFact(fact))
   }
-  return { card: c, number, ...projectTitle(title, params, fields), slots, notes, summary, office, rental,
-    digits: amount(c.price), currency: unit(c.currency), price: money(c) }
+  if (detail && !notes.some(note => repeats(note, detail)) && !repeats(heading, detail) && !repeats(extra.join(' '), detail)) extra.push(`«${detail}»`)
+  if (!attributes && !extra.length && !slots.some(Boolean)) {
+    const quote = notes.some(s => s.startsWith('«')) ? undefined : sellerDetail(c)
+    const summary = brief(title, detailFacts(c, params), rental, quote)
+    if (summary) extra.push(summary)
+  }
+  const state = sourceCondition(c) ?? (c.decision.condition === 'used' ? 'Б/у' : c.decision.condition === 'new' ? 'Новое' : undefined)
+  const showState = state && !notes.includes(state) && !repeats(heading, state) && !['unknown', 'damaged'].includes(c.decision.condition)
+  const mobile = /^(?:планшет|смартфон|телефон)(?:, |$)/iu.test(c.title)
+  const inlineState = mobile && showState && title.length <= 10 && (state === 'Б/у' || state === 'Новое') ? state : undefined
+  if (showState && !inlineState) extra.push(state)
+  if (mobile && !attributes && !fields.includes('память')) {
+    const memory = params.get('память')
+    if (memory && /^\d+\s*(?:гб|тб|gb|tb)$/iu.test(memory.value)) {
+      const index = extra.indexOf(formatFact(memory))
+      if (index >= 0) {
+        extra.splice(index, 1)
+        extra.unshift(memory.value.replace(/GB$/iu, 'ГБ').replace(/TB$/iu, 'ТБ'))
+      }
+    }
+  }
+  if (attributes) {
+    // Only compact complete feed attributes, never fragments of seller prose.
+    const parts = attributes.split(' · ').map(s => {
+      if (mobile && !/\d\s*(?:гб|тб|gb|tb)/iu.test(title) && !params.has('память')) {
+        const size = /^память (\d+\s*(?:гб|тб|gb|tb))$/iu.exec(s)
+        if (size) return size[1]!
+      }
+      return mobile ? s.replace(/^(?:Классический|Детский) цвет - (?=\p{L}+$)/iu, '') : s
+    })
+    extra.unshift(...parts)
+  }
+  return { card:c, number, ...projectTitle(title, params, fields), slots, notes, summary:extra.join(' · '), inlineState, office, price:money(c) }
+}
+function formatFact({ label, value }: Fact) {
+  if (label === 'Состояние аккумулятора') return `Сост. АКБ: ${valueText(value)}`
+  if (label === 'Комплектация') return `Комплект: ${valueText(value)}`
+  if (label === 'Процессор' && /^(?:Intel Core i[3579]-\d{3,5}[a-z]*|AMD Ryzen [3579] \d{4}[a-z]*)$/iu.test(value)) return value
+  return `${label}: ${valueText(value)}`
 }
 export function legacyRow(row: Row, fields: string[]) {
-  const notes = !fields.length && row.summary ? [row.summary, ...row.notes] : [...row.notes]
-  row.slots.forEach((v, i) => {
-    if (v) notes.push(`${v.label}: ${v.value}`)
-    else if (i === 0 && knownName(fields[i]!)) notes.push(`${fields[i]}: нет данных в параметрах`)
-  })
-  return `<b>${row.number}.</b> ${link(row.title, row.card.url)} — <b>${esc(row.price)}</b>${notes.length ? '\n' + esc(notes.join(' · ')) : ''}`
+  const facts = row.slots.flatMap((v, i) => v ? [formatFact(v)] : knownName(fields[i]!) ? [`${fields[i]}: нет данных`] : [])
+  const notes = [...facts, row.inlineState, row.summary, ...row.notes].filter(Boolean)
+  return `<b>${row.number}. ${esc(row.price)}</b> · ${link(row.title, row.card.url)}${notes.length ? '\n' + esc(notes.join(' · ')) : ''}`
 }
 
 // These are page-level explanations, not reasons to repeat the same caveat
@@ -61,15 +100,14 @@ function qualifications(rows: Row[]) {
   }
   return { hidden, mark, footer }
 }
-export function table(rows: Row[], fields: string[], header: string) {
+export function table(rows: Row[], fields: string[], header: string, hints?: Map<number, string>) {
   const first = rows[0]!, titles = titleLayout(rows), all = rows.length > 1
-  const currency = first.currency && rows.every(r => r.currency === first.currency && r.digits != null) ? first.currency : null
   const { hidden, mark, footer } = qualifications(rows)
   const shared: string[] = [], varying: { i: number; label: string }[] = []
   let holes = false
-  fields.forEach((field, i) => {
+  fields.forEach((_, i) => {
     const slot = first.slots[i]
-    const label = rows.find(r => r.slots[i])?.slots[i]?.label ?? (!i ? knownName(field) : null)
+    const label = rows.find(r => r.slots[i])?.slots[i]?.label
     if (!label) return
     if (all && slot && rows.every(r => r.slots[i]?.label === slot.label && r.slots[i]?.value === slot.value)) shared.push(`${slot.label} ${valueText(slot.value)}`)
     else {
@@ -77,39 +115,41 @@ export function table(rows: Row[], fields: string[], header: string) {
       if (rows.some(r => !r.slots[i])) holes = true
     }
   })
-  const summaries = !varying.length && !shared.length && rows.some(row => row.summary)
-  const sameCity = summaries && all && first.summary && rows.every(r => r.summary === first.summary && r.summary === r.card.city)
-  if (sameCity) shared.push(`Город: ${first.summary}`)
-  const heading = varying.length ? varying.map(f => f.label).join(' · ')
-    : summaries && !sameCity ? (first.rental || rows.every(r => r.office) ? 'Место и условия' : 'Детали') : null
-  const caption = [titles.caption, shared.length && (titles.shared ? '' : rows.length === 2 ? 'У обоих: ' : 'У всех: ') + shared.join(' · ')].filter(Boolean).join(' · ')
-  const legend = [mark && '* Состояние не указано', holes && '— нет данных'].filter(Boolean).join(' · ')
-  // With one heavily qualified result, reserve the second column for its price.
-  if (rows.length === 1 && varying.length && first.notes.join(' · ').length > 48) {
-    const facts = varying.map(({ i, label }) => `${esc(label)}: ${esc(valueText(first.slots[i]?.value))}`).join(' · ')
-    return `<p>${header}${legend ? ' · ' + esc(legend) : ''}</p><table striped><tr><th align="left">Вариант</th><th align="right">${esc(currency ?? 'Цена')}</th></tr><tr><td><b>${first.number}.</b> ${link(first.title, first.card.url)}</td><td align="right">${esc(currency ? first.digits! : first.price)}</td></tr><tr><td colspan="2"><b>№ ${first.number}:</b> ${facts}<br/>${esc(first.notes.join(' · '))}</td></tr></table>`
-  }
-  let html = `<p>${header}${legend ? ' · ' + esc(legend) : ''}</p><table striped>${caption ? `<caption>${esc(caption)}</caption>` : ''}<tr><th align="left">Вариант</th>${heading ? `<th align="left">${esc(heading)}</th>` : ''}<th align="right">${esc(currency ?? 'Цена')}</th></tr>`
+  const commonSummary = all && first.summary && rows.every(r => r.summary === first.summary)
+    && (rows.every(r => r.summary === r.card.city) || ['Б/у', 'Новое'].includes(first.summary))
+  if (commonSummary) shared.push(first.summary === first.card.city ? `Город: ${first.summary}` : first.summary!)
+  const prefix = titles.shared || !all ? '' : rows.length === 2 ? 'У обоих: ' : 'У всех: '
+  const caption = [titles.caption, shared.length && prefix + shared.join(' · ')].filter(Boolean).join(' · ')
+  const legend = mark ? '* Состояние не указано' : ''
+  let html = `<p>${header}${legend ? ' · ' + esc(legend) : ''}</p>`
+  if (caption) html += `<p>${esc(caption)}</p>`
+  const comparison: string[] = []
   const extras: string[] = []
   for (let j = 0; j < rows.length; j++) {
     const r = rows[j]!
     const lead = r.notes.filter(s => !hidden.has(s)).join(' · ')
-    const values = varying.length
-      ? varying.map(({ i }) => valueText(r.slots[i]?.value)).join(' · ')
-      : heading ? r.summary ?? '' : ''
-    // A paragraph squeezed beside 2–4 ordered values can reduce the price to one digit per line.
-    // Keep a long qualification adjacent and explicitly numbered, across the whole native table.
-    const fullWidth = varying.length > 0 && lead.length > 48
-    const note = esc(fullWidth ? values : [values, lead].filter(Boolean).join('; '))
+    const values = varying.flatMap(({ i }) => r.slots[i] ? [formatFact(r.slots[i]!)] : [])
+    if (all && varying.length) {
+      const cells = varying.map(({ i }) => valueText(r.slots[i]?.value)).join(' · ')
+      comparison.push(`<tr><th>${r.number}</th><td>${esc(cells)}</td></tr>`)
+    }
+    if (!commonSummary && r.summary) values.push(r.summary)
     const star = mark && r.notes.includes(unknown) ? '*' : ''
     const label = r.office?.label ?? titles.labels[j]!.replace(/^:\s+(?=\d)/u, '')
     if (r.office) extras.push(`<b>№ ${r.number}</b> ${esc(r.office.extra)}`)
-    html += `<tr><td valign="top"><b>${r.number}.</b>${star} ${link(label, r.card.url)}`
-    html += heading ? `</td><td valign="top">${note || '—'}` : note ? `<br/>${note}` : ''
-    html += `</td><td align="right" valign="top">${esc(currency ? r.digits! : r.price)}</td></tr>`
-    if (fullWidth) html += `<tr><td colspan="3"><b>№ ${r.number}:</b> ${esc(lead)}</td></tr>`
+    // Both the amount and the seller link must work without scrolling a native table.
+    html += `<p><b>${r.number}.</b>${star} <b>${esc(r.price)}</b> · ${link(label, r.card.url)}`
+    if (r.inlineState) html += ` · ${esc(r.inlineState)}`
+    if (values.length) html += `<br/>${esc(values.join(' · '))}`
+    if (lead) html += `<br/>${esc(lead)}`
+    const hint = hints?.get(r.number)
+    if (hint) html += `<br/>${esc(hint)}`
+    html += '</p>'
   }
-  html += '</table>'
+  if (comparison.length) {
+    const heading = esc(varying.map(f => f.label).join(' · '))
+    html += `<details><summary>Сравнить по номерам</summary><table striped><tr><th>№</th><th>${heading}</th></tr>${comparison.join('')}</table>${holes ? '<p>— нет данных</p>' : ''}</details>`
+  }
   if (footer.length) html += `<p>${footer.join('<br/>')}</p>`
   if (extras.length) html += `<details><summary>Назначение и удобства по номерам</summary><p>${extras.join('<br/>')}</p></details>`
   return html

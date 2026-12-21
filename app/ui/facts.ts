@@ -3,7 +3,7 @@ import type { Card } from '../domain'
 export type Fact = { label: string; value: string }
 type Entry = [unknown, unknown, unknown?]
 const names: Record<string, string[]> = {
-  'ОЗУ': ['RAM', 'Оперативная память', 'Объём оперативной памяти', 'Оператива', 'Оперативная память ОЗУ, RAM (ГБ)', 'ОЗУ (ГБ)'],
+  'ОЗУ': ['RAM', 'Оперативная память', 'Объём оперативной памяти', 'Оператива', 'Оперативка', 'Оперативная память ОЗУ, RAM (ГБ)', 'ОЗУ (ГБ)'],
   'Процессор': ['CPU', 'Проц'], 'Видеокарта': ['GPU', 'Графический процессор'],
   'Накопитель': ['Объём накопителя', 'Ёмкость накопителя', 'Storage'], 'SSD': ['Объём SSD', 'Ёмкость SSD'],
   'Диагональ': ['Диагональ экрана', 'Диагональ (дюйм)'], 'Год': ['Год выпуска', 'Year'],
@@ -75,7 +75,7 @@ export function parameters(card: Card): Map<string, Fact> {
 }
 export const knownName = (s: string) => Object.hasOwn(names, s) ? s : null
 export const valueText = (s?: string) => s == null ? '—' : s === '—' || s.includes('·') ? `«${s}»` : s
-export function detailFacts(c: Card, params = parameters(c)): Fact[] {
+export function detailFacts(c: Card, params: Map<string, Fact>): Fact[] {
   const facts = [...params.values()]
   const fields = [['Город', c.city], ['Год', c.year], ['Пробег', c.mileage], ['Двигатель', c.engine], ['Коробка передач', c.gearbox]] as const
   for (const [label, v] of fields) if (v != null && !facts.some(f => f.label === label) && safe(v)) facts.push({ label, value: String(v) })

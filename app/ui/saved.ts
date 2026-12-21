@@ -1,8 +1,11 @@
 import type { Match } from '../domain'
-import { button, chunks, control, esc, fitsRich, link, money, rich, titleOf, webUrl, type Button } from './base'
-import { detailFacts, parameters, requested } from './facts'
+import { button, chunks, control, esc, fitsRich, link, money, rich, webUrl, type Button } from './base'
+import { detailFacts, requested } from './facts'
+import { displayFacts } from './description'
 import { guidance, sourceCondition } from './guidance'
 import { canShare } from './share'
+import { repeats } from './brief'
+import { sellerQuestion } from './question'
 
 function seller(c: Match) { return webUrl(c.url) ? `<p>${link('Открыть объявление на Lalafo', c.url)}</p>` : '' }
 function annotations(c: Match) {
@@ -15,21 +18,33 @@ function annotations(c: Match) {
   return `<h4>Почему этот вариант</h4><p>${esc(note.why)}</p>${note.check ? `<p><b>Что проверить:</b> ${esc(note.check)}</p>` : ''}${citations ? `<details><summary>Источники</summary><ul>${citations}</ul></details>` : ''}`
 }
 export function detail(card: Match, number: number, token: string, saved = false, compareBy: string[] = []) {
-  const params = parameters(card), allFacts = detailFacts(card, params), preferred = requested(compareBy).flatMap(f => params.has(f) ? [params.get(f)!] : [])
+  const { params, fullTitle:title, defect, detail:quote } = displayFacts(card)
+  const fields = requested(compareBy)
+  const allFacts = detailFacts(card, params), preferred = fields.flatMap(f => params.has(f) ? [params.get(f)!] : [])
   const facts = [...new Set([...preferred, ...allFacts])]
   const notes = guidance(card), condition = sourceCondition(card)
   if (condition && !notes.includes(condition) && !['damaged', 'unknown'].includes(card.decision.condition)) notes.unshift(condition)
-  const head = `<h3>№ ${number} · ${esc(titleOf(card))}</h3><p><b>${esc(money(card))}</b>${saved ? ' · Сохранено' : ''}</p>`
-  const essential = (notes.length ? `<p>${esc(notes.join(' · '))}</p>` : '') + seller(card) + annotations(card)
+  for (const text of [defect, quote]) {
+    if (text && !repeats(title, text) && !notes.some(n => repeats(n, text))) notes.push(`«${text}»`)
+  }
+  const head = `<h3>№ ${number} · ${esc(money(card))}</h3><p><b>${esc(title)}</b>${saved ? ' · Сохранено' : ''}</p>`
+  const essential = (notes.length ? `<p>${esc(notes.join(' · '))}</p>` : '') + annotations(card)
+  const shareable = canShare(card.url)
+  const question = shareable && sellerQuestion(card, fields, facts, defect)
+  const draft = question ? `<p><b>Спросить у продавца</b><br/>${esc(question)}</p>` : ''
+  const open = seller(card)
+  const showDraft = question && fitsRich(head + essential + draft + open)
+  const actions = (showDraft ? draft : '') + open
+  const fixed = head + essential + actions
   let extra = ''
   if (card.desc.trim()) {
     const block = `<details><summary>Описание продавца</summary><p>${esc(card.desc.trim()).replace(/\r?\n/g, '<br/>')}</p></details>`
-    if (fitsRich(head + essential + block)) extra = block
+    if (fitsRich(fixed + block)) extra = block
   }
   const rows: string[] = []
   for (const { label, value } of facts) {
     const line = `<li>${esc(label)}: ${esc(value)}</li>`
-    if (!fitsRich(head + essential + `<ul>${rows.join('')}${line}</ul>` + extra)) break
+    if (!fitsRich(fixed + `<ul>${rows.join('')}${line}</ul>` + extra)) break
     rows.push(line)
   }
   const factsHtml = rows.length ? `<ul>${rows.join('')}</ul>` : ''
@@ -39,15 +54,16 @@ export function detail(card: Match, number: number, token: string, saved = false
     if (!webUrl(url)) continue
     images.push(`<img src="${esc(url)}"/>`)
     const block = images.length === 1 ? images[0]! : `<tg-slideshow>${images.join('')}</tg-slideshow>`
-    if (!fitsRich(head + block + factsHtml + essential + extra)) break
+    if (!fitsRich(fixed + block + factsHtml + extra)) break
     gallery = block
     if (images.length === 8) break
   }
   const btn = control('d',token)
   const toggle = btn(saved ? 'Убрать из сохранённых' : 'Сохранить объявление', saved ? 'remove' : 'save')
   const nav = [button('К сохранённым','nav:saved')]
-  if (canShare(card.url)) nav.push(btn('Поделиться','share'))
-  return rich(head + gallery + essential + factsHtml + extra, [saved ? toggle : {...toggle,style:'primary'}], nav)
+  if (shareable) nav.push(btn('Поделиться','share'))
+  const copy: Button[] = showDraft ? [{text:'Скопировать вопрос', copy_text:{text:question}}] : []
+  return rich(head + gallery + essential + factsHtml + extra + actions, copy, [saved ? toggle : {...toggle,style:'primary'}], nav)
 }
 /** Preserve snapshot numbering. A comparison always uses this visible page. */
 export function favorites(cards: Match[], token: string, start = 0) {
@@ -58,7 +74,7 @@ export function favorites(cards: Match[], token: string, start = 0) {
   let html = title, end = start
   const nums: Button[] = []
   for (; end < Math.min(start + 10, cards.length); end++) {
-    const c = cards[end]!, n = end + 1, line = `<p><b>${n}.</b> ${link(titleOf(c), c.url)}<br/>${esc(money(c))}${c.city ? ' · ' + esc(c.city) : ''}</p>`
+    const c = cards[end]!, n = end + 1, line = `<p><b>${n}. ${esc(money(c))}</b> · ${link(displayFacts(c).fullTitle, c.url)}${c.city ? '<br/>' + esc(c.city) : ''}</p>`
     if (!fitsRich(html + line + tail)) break
     html += line
     nums.push(btn(`№ ${n}`, `n:${n}`))
@@ -71,13 +87,14 @@ export function favorites(cards: Match[], token: string, start = 0) {
 }
 export function compareFallback(cards: Match[], start = 0) {
   if (cards.length < 2) return rich('<h3>Сравнение</h3><p>Сохраните хотя бы два объявления, затем откройте /saved.</p>')
-  const back = [button('К сохранённым', 'nav:saved')], facts = cards.map(c => detailFacts(c))
+  const back = [button('К сохранённым', 'nav:saved')], displayed = cards.map(displayFacts)
+  const facts = cards.map((c, i) => detailFacts(c, displayed[i]!.params))
   const names = [...new Set(facts.flatMap(fs => fs.map(f => f.label)))]
   let html = '<h3>Сравнение сохранённых</h3>'
   // The property disclosures stay two columns wide even with ten saved listings.
   for (let i = 0; i < cards.length; i++) {
     const card = cards[i]!, notes = guidance(card)
-    html += `<p><b>№ ${start + i + 1}.</b> ${link(titleOf(card), card.url)}<br/><b>${esc(money(card))}</b>${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</p>`
+    html += `<p><b>№ ${start + i + 1}. ${esc(money(card))}</b> · ${link(displayed[i]!.fullTitle, card.url)}${notes.length ? '<br/>' + esc(notes.join(' · ')) : ''}</p>`
   }
   for (const name of names) {
     const values = facts.map(fs => fs.find(f => f.label === name)?.value ?? 'Не указано')

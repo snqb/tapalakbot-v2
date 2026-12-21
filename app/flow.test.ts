@@ -18,6 +18,29 @@ function click(call:Call,suffix:string,thread?:number) {
 }
 afterEach(closeFixtures)
 
+test('a detail sends only its own visible question as Telegram copy text, including after save', async () => {
+  const result = results()
+  const broken = result.cards[1]!
+  broken.desc = 'Есть трещина на корпусе.'
+  broken.decision.condition = 'damaged'
+  const {send,last,behavior} = fixture(result)
+  await send(text('Велосипед до 3500 для сестры', 43))
+  await send(text('2', 43))
+  const item = last()
+  await send(click(item, ':save', 43))
+  for (const {body} of [item, last('editMessageText')]) {
+    const copy = body.reply_markup!.inline_keyboard.flat().find(b => b.copy_text)!
+    expect(copy.text).toBe('Скопировать вопрос')
+    expect(copy.callback_data).toBeUndefined()
+    expect(copy.url).toBeUndefined()
+    expect(copy.copy_text!.text).toBe('Здравствуйте! Можете прислать крупное фото трещины? Она влияет на работу?')
+    expect(body.rich_message!.html).toContain(copy.copy_text!.text)
+  }
+  await send(text('1', 43))
+  expect(last().body.reply_markup!.inline_keyboard.flat().some(b => b.copy_text)).toBe(false)
+  expect(behavior.searches).toBe(1)
+})
+
 test('group sends, owned numbers, save, compare and refresh use confirmed Telegram IDs',async () => {
   const {send,last,all,store,commerce,behavior} = fixture()
   await send(text('/start'))
@@ -50,6 +73,40 @@ test('group sends, owned numbers, save, compare and refresh use confirmed Telegr
   expect(behavior.searches).toBe(1)
 })
 
+test('number pairs compare confirmed rows across groups without another turn or quota charge', async () => {
+  const found = results(3)
+  found.cards[2]!.desc = 'Комплектация: насос и замок'
+  found.cards[1]!.desc = 'В комплекте насос'
+  const {send,last,all,commerce,behavior} = fixture(found)
+  await send(text('Велосипед', 7))
+  const first = all('sendRichMessage')[0]!
+  expect(first.body.rich_message!.html).toContain('«1 и 2»')
+  await send(text('1 и 3', 7))
+  expect(last().body.message_thread_id).toBe(7)
+  expect(last().body.rich_message!.html).toContain('3. 1 002 сом</b> (+2)')
+  expect(last().body.rich_message!.html).toContain('/item/1')
+  expect(last().body.rich_message!.html).toContain('/item/3')
+  expect(last().body.rich_message!.html).toContain('Комплект: насос и замок')
+  expect(last().body.rich_message!.html).not.toMatch(/Уточнить|Здравствуйте/)
+  expect(last().body.reply_markup?.inline_keyboard.flat() ?? []).toEqual([])
+  await send(click(first, ':menu', 7))
+  await send(click(last('editMessageReplyMarkup'), ':desc', 7))
+  await send(text('№ 3 и № 1', 7))
+  const sorted = last().body.rich_message!.html
+  expect(sorted).toContain('3. 1 002 сом</b> (+1)')
+  expect(sorted).toContain('/item/2')
+  expect(sorted).not.toContain('/item/1')
+  expect(sorted).toContain('Комплект: <b>насос и замок</b>')
+  expect(sorted).toContain('Комплект: <b>насос</b>')
+  await send(text('2 и 2', 7))
+  expect(last().body.rich_message!.html).toContain('два разных номера')
+  await send(text('1 и 3', 8))
+  expect(last().body.rich_message!.html).toContain('из текущей выдачи')
+  expect(last().body.rich_message!.html).not.toContain('/item/')
+  expect(behavior.texts).toEqual(['Велосипед'])
+  expect(commerce.account(77).remaining).toBe(2)
+})
+
 test('pagination, exact back and ambiguous sort with two independent groups',async () => {
   const {send,last,all,store,behavior} = fixture(results(180))
   await send(text('Велосипед'))
@@ -58,6 +115,8 @@ test('pagination, exact back and ambiguous sort with two independent groups',asy
   const original = shown()
   await send(click(first,':next'))
   expect(shown()).not.toContain('1')
+  await send(text('1 и 180'))
+  expect(last().body.rich_message!.html).toContain('из текущей выдачи')
   await send(click(last('editMessageText'),':back'))
   expect(shown()).toEqual(original)
   await send(click(last('editMessageText'),':menu'))
@@ -68,6 +127,9 @@ test('pagination, exact back and ambiguous sort with two independent groups',asy
   expect(shown()).toEqual(['180'])
   const proposed = last('editMessageText')
   expect(proposed.id).toBe(first.id)
+  await send(text('1 и 180'))
+  expect(last().body.rich_message!.html).not.toContain('/item/')
+  expect(last().body.rich_message!.html).toContain('из текущей выдачи')
   await send(click(proposed,':n:1'))
   expect(shown()[0]).toBe('179')
   expect(JSON.stringify(last().body)).toContain('/item/179')

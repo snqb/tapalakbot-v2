@@ -10,11 +10,13 @@ const draw = (cards: Match[], fields: string[] = [], offset = 0, legacy = false)
 test('sparse ordered fields and mixed currencies stay attached to their own source', () => {
   const cards = [make(1, { title: 'Модель <A>', params: { 'ОЗУ (ГБ)': 8, 'Кант': '—' }, url: 'https://lalafo.kg/ad/a?x=1&y=2' }), make(2, { currency: null, price: 0, params: { 'Накопитель': '256 ГБ', 'Кант': '—' } }), make(3, { currency: 'USD', price: null, priceKgs: 9999 })]
   const { html } = draw(cards, ['RAM', 'Накопитель', 'Кант', 'Фальшивая метка'])
-  expect(html).toContain('Модель &lt;A&gt;</a></td><td valign="top">8 ГБ · — · «—»')
-  expect(html).toContain('Товар 2</a></td><td valign="top">— · 256 ГБ · «—»')
+  expect(html).toContain('Модель &lt;A&gt;</a><br/>ОЗУ: 8 ГБ · Кант: «—»')
+  expect(html).toContain('Товар 2</a><br/>Накопитель: 256 ГБ · Кант: «—»')
   expect(html).toContain('x=1&amp;y=2'); expect(html).toContain('0 валюта не указана'); expect(html).toContain('Цена не указана')
-  expect(html).not.toContain('9999'); expect(html).not.toContain('Фальшивая метка'); expect(html).toContain('>Цена</th>')
-  const [visible, meta] = html.split('<details>')
+  expect(html).not.toContain('9999'); expect(html).not.toContain('Фальшивая метка')
+  expect(html).toContain('<th>2</th><td>— · 256 ГБ · «—»</td>')
+  const [visible, meta] = html.split('<details><summary>Как отбирали')
+  expect(visible!.split('<details>')[0]).toContain('<b>3 001 сом</b> · <a')
   expect(visible).not.toContain('Собрано'); expect(meta).toContain('без курса не проверено: 3')
 })
 
@@ -49,9 +51,9 @@ test('long opaque seller links are never truncated, skipped or counted as hidden
 test('source title compression keeps distinguishing suffixes and never promotes a dependent clause', () => {
   const cards = ['Белый, 100 %', 'Синий, 87 %'].map((s, i) => make(i, { title: 'IPhone 13, Б/у, 128 ГБ, ' + s }))
   const html = draw(cards).html
-  expect(html).toContain('<caption>IPhone 13, Б/у, 128 ГБ</caption>'); expect(html).toContain('>Белый, 100 %</a>'); expect(html).toContain('>Синий, 87 %</a>')
+  expect(html).toContain('<p>IPhone 13, Б/у, 128 ГБ</p>'); expect(html).toContain('>Белый, 100 %</a>'); expect(html).toContain('>Синий, 87 %</a>')
   const mixed = cards.map((c, i) => ({ ...c, title: `Работает, ${i ? 'если заменить плату' : 'но только от сети'}` }))
-  expect(draw(mixed).html).not.toContain('<caption>')
+  for (const card of mixed) expect(draw(mixed).html).toContain(`>${card.title}</a>`)
 })
 
 test('a malformed multi-value parameter invalidates it; fallback never interpolates a title or description as RAM', () => {
@@ -63,7 +65,8 @@ test('a malformed multi-value parameter invalidates it; fallback never interpola
 test('notification keeps caveated group and working standalone source; empty search has watch opener', () => {
   const card = make(1, { budgetTextEvidence: '27 000 сом в месяц', price: null, decision: { fit: 'possible', risk: 'rental_period_missing', evidence: 'weak', condition: 'unknown', warnings: [] } })
   const { html } = notification([card], { userWant: '<офис>', queries: [] })
-  expect(html).toContain('&lt;офис&gt;'); expect(html).toContain('В описании: «27 000 сом в месяц»'); expect(html).toContain('Цена не указана'); expect(html).toContain('С оговорками: 1'); expect(html.split('</table>')[1]).toContain(card.url)
+  expect(html).toContain('&lt;офис&gt;'); expect(html).toContain('В описании: «27 000 сом в месяц»'); expect(html).toContain('С оговорками: 1')
+  expect(html).toContain(`<b>Цена не указана</b> · <a href="${card.url}">`)
   expect(() => notification(Array(6).fill(card), { userWant: '', queries: [] })).toThrow()
   expect(JSON.stringify(emptyResult(found([]), 'empty').keyboard)).toContain('r:empty:bell')
 })
@@ -86,11 +89,11 @@ test('offices prioritize location, keep caveats with the right numbers and skip 
       decision: { ...decision, risk: 'rental_period_missing' } }),
   ]
   const { html } = draw(cards, [], 45)
-  const [table, foot] = html.split('</table>')
+  const [table, foot] = html.split(/(?=<p>У всех: состояние не указано)/u)
   expect(table).toContain('Сдаю офис целиком, 43 м², с отдельным входом</a>')
   expect(table).toContain('Бишкек · Филармония')
   expect(table).not.toMatch(/«м»|«Сдаю помещение|Состояние не указано|нет важной детали|Колл-центр/)
-  expect(table).toContain('>Ош</td>')
+  expect(table).toContain('<br/>Ош</p>')
   expect(table.split('<b>48.</b>')[1]).toContain('Уточните, за какой период указана цена')
   expect(table).toContain('«Можно все вместе либо по отдельности.»')
   expect(foot).toContain('Не все условия запроса подтверждены: № 46<')
@@ -103,7 +106,7 @@ test('do not split a seller restriction or fill empty columns with repeats', () 
   const title = 'Сдаю Часть офиса: 12 м², только ночью, без мебели'
   const { html } = draw([make(1, { title, desc: 'м' }), make(2, { title: 'Офис', desc: 'Офис.' })])
   expect(html).toContain(`${title}</a>`)
-  expect(html.match(/<th /g)).toHaveLength(2)
+  expect(html).not.toContain('<table')
   expect(html).not.toContain('«м»')
   const extra = draw([make(3, { title: 'Кабинет', city: 'Ош', desc: 'Адрес: Алымбек-Датка 281.\n\n' + 'Длинное описание. '.repeat(10) })])
   expect(extra.html).toContain('Ош · «Адрес: Алымбек-Датка 281.»')
@@ -117,4 +120,77 @@ test('a watch notification names the subscription and shows the applied budget, 
   expect(html).not.toContain('50000')
   expect(html).toContain('Бишкек · Вефа ТЦ')
   expect(html).toContain('/track')
+})
+
+const sameCopy = (n: number, price: number, patch: Partial<Match> = {}) => make(n, {
+  title:'Планшет, память 64 ГБ, золотой', desc:'Планшет в хорошем состоянии. В комплекте чехол и зарядка.', price,
+  ...patch,
+})
+
+test('a matching text points to the cheapest visible number in either order, without merging offers', () => {
+  const cheap = sameCopy(6, 12500, {priceKgs: 14000})
+  const higher = sameCopy(13, 13000, {priceKgs: 10000})
+  const black = sameCopy(12, 11000, {title:'Планшет, память 64 ГБ, чёрный'})
+  for (const legacy of [false,true]) {
+    for (const cards of [[cheap,black,higher], [higher,black,cheap]]) {
+      const v = draw(cards, [], 5, legacy)
+      const target = cards.indexOf(cheap) + 6
+      expect(v.html.match(/Заголовок и описание совпадают/g)).toHaveLength(1)
+      expect(v.html.split(higher.url)[1]!.split('href=')[0]).toContain(`У № ${target} цена ниже на 500 сом`)
+      expect([...v.html.matchAll(/href=\"([^\"]+)\"/g)].map(m => m[1])).toEqual(cards.map(c => c.url))
+      expect(v.end).toBe(3)
+    }
+  }
+})
+
+test('text alone cannot override different specs, location, risk, currency or a hidden cheaper offer', () => {
+  const first = sameCopy(1, 12000)
+  const second = sameCopy(2, 13000)
+  for (const patch of [{title:'Другой'}, {desc:first.desc+' Без кабеля.'}, {city:'Ош'}, {currency:'USD'},
+    {price:12000}, {priceType:'negotiable'}, {params:{RAM:'16 ГБ'}}, {comparisonParams:{RAM:'8 ГБ'}},
+    {decision:{...first.decision, risk:'suspicious'}}, {decision:{...first.decision, condition:'damaged'}}]) {
+    expect(draw([first,{...second,...patch}]).html).not.toContain('цена ниже')
+  }
+  const cards = [first, second, sameCopy(3, 15000)]
+  const next = page(cards,1,10,'next',found(cards),'asc',false,true)
+  expect(next.html).toContain('У № 12 цена ниже на 2 000 сом')
+  expect(next.html).not.toContain('У № 11')
+  const rental = found(cards)
+  rental.spec.rentalCategory = 'office'
+  expect(page(cards,0,0,'office',rental,'asc',false,false).html).not.toContain('цена ниже')
+})
+
+test('optional price hints never displace a row or a photo and stay stable across gallery edits', () => {
+  const cards = [sameCopy(1,12000),sameCopy(2,13000)]
+  for (const c of cards) c.images = [`https://img5.lalafo.com/${c.id}.jpg`]
+  const v = draw(cards)
+  for (const html of [v.html,v.tableHtml!,v.gallery!(1,0).html]) expect(html).toContain('У № 1 цена ниже на 1 000 сом')
+  for (const legacy of [false,true]) {
+    const limit = legacy ? 4096 : 32767
+    const baseline = draw(cards,[],0,legacy).html
+    const padding = limit - Buffer.byteLength(baseline) + 12
+    const wide = cards.map((card, i) => i ? {...card, url:card.url + 'a'.repeat(legacy ? padding : Math.ceil(padding/2))} : card)
+    const tight = draw(wide,[],0,legacy)
+    expect(tight.end).toBe(2)
+    expect(tight.html).not.toContain('цена ниже')
+    expect(tight.html).toContain(wide[1]!.url)
+    if (!legacy) expect(tight.html.match(/<img /g)).toHaveLength(2)
+  }
+})
+
+test('short tablet rows preserve distinguishing attributes and never collapse a conflicting capacity', () => {
+  const cards = ['Чёрный', 'Серый'].map((color,i) => make(i, {
+    title:`Планшет, память 64 ГБ, Wi-Fi, Б/у, Классический цвет - ${color}`,
+    desc:i ? 'Tab A8 на 128 ГБ' : 'Tab A7',
+  }))
+  const html = draw(cards).html
+  expect(html).toContain('Tab A7</a><br/>64 ГБ · Wi-Fi · Б/у · Чёрный')
+  expect(html).toContain('Tab A8 на 128 ГБ</a><br/>память 64 ГБ · Wi-Fi · Б/у · Серый')
+  expect(html).not.toContain('Классический цвет')
+})
+
+test('compact mobile rows keep the state and put capacity ahead of accessories', () => {
+  const card = make(1, {title:'Планшет', desc:'Tab B8\nПамять: 128 GB\nВ комплекте чехол и кабель'})
+  expect(draw([card]).html).toContain('Tab B8</a> · Б/у<br/>128 ГБ · Комплект: чехол и кабель')
+  expect(draw([card],[],0,true).html).toContain('Б/у · 128 ГБ · Комплект: чехол и кабель')
 })

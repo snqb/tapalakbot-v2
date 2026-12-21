@@ -1,6 +1,7 @@
 import { deflateSync } from 'node:zlib'
 import type { Match } from '../domain'
-import { money, titleOf } from './base'
+import { money } from './base'
+import { displayFacts } from './description'
 import { detailFacts } from './facts'
 import { guidance, sourceCondition, unknown } from './guidance'
 
@@ -41,14 +42,17 @@ by('left').onclick=()=>choose(0);by('right').onclick=()=>choose(1);by('more').on
 const stateLabels: Record<string, string> = { new: 'Новое', used: 'Б/у', damaged: 'Есть повреждение или неисправность', refurbished: 'Восстановлено', unknown: 'Не указано' }
 type WidgetRow = [string, string, [string, string][]]
 function widgetRow(c: Match): WidgetRow | null {
-  const title = titleOf(c), price = money(c)
+  const { fullTitle:title, params } = displayFacts(c), price = money(c)
   // Don't let a huge single value get clipped by the native 600px height ceiling.
   // The rich representation can show it intact; never replace it with a made-up short value.
   if (title.length > 96 || price.length > 64) return null
   const notes = guidance(c).filter(n => n !== unknown)
   if (notes.some(n => n.length > 120)) return null
   const facts: [string, string][] = notes.map((s, i) => [notes.length === 1 ? 'Оговорка' : `Оговорка ${i + 1}`, s])
-  for (const f of detailFacts(c).slice(0, 6)) facts.push([f.label, f.value])
+  for (const f of detailFacts(c, params).slice(0, 6)) {
+    if (f.value.length > 120) return null
+    facts.push([f.label, f.value])
+  }
   const state = sourceCondition(c) ?? (Object.hasOwn(stateLabels, c.decision.condition) ? stateLabels[c.decision.condition] : null)
   if (!facts.some(([label]) => label === 'Состояние')) facts.push(['Состояние', state ?? 'Не указано'])
   return [title, price, facts]
@@ -56,16 +60,18 @@ function widgetRow(c: Match): WidgetRow | null {
 export function compareWidget(cards: Match[], start = 0): { html: string; caption: string } | null {
   if (cards.length < 2) return null
   const serialized: string[] = []
+  const names: string[] = []
   for (const c of cards.slice(0, 12)) {
     const row = widgetRow(c)
     if (!row) break
+    names.push(row[0])
     serialized.push(JSON.stringify(row).replace(/[<>&\u2028\u2029]/g, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`))
   }
   while (serialized.length >= 2) {
     const html = shell + '<script>const items=[' + serialized.join(',') + '],base=' + (start + 1) + ';' + logic + '</script></body></html>'
     // zlib builds differ slightly. Leave headroom under the official 4096 byte limit.
     if (Buffer.byteLength(html) <= 32768 && deflateSync(html, { level: 9 }).byteLength <= 3980) {
-      const pair = cards.slice(0, 2).map((c, i) => `№ ${start + i + 1} ${titleOf(c)} — ${money(c)}`).join('\n')
+      const pair = cards.slice(0, 2).map((c, i) => `№ ${start + i + 1} ${names[i]} — ${money(c)}`).join('\n')
       const change = serialized.length === 2 ? 'поменять варианты местами' : 'выбрать другую пару'
       return { html, caption: `Сравнение сохранённых${serialized.length < cards.length ? `: первые ${serialized.length} из ${cards.length}` : ''}.\n${pair}\nНажмите «Сменить», чтобы ${change}. Полные карточки и ссылки: /saved.` }
     }
