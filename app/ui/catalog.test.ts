@@ -10,13 +10,16 @@ const draw = (cards: Match[], fields: string[] = [], offset = 0, legacy = false)
 test('sparse ordered fields and mixed currencies stay attached to their own source', () => {
   const cards = [make(1, { title: 'Модель <A>', params: { 'ОЗУ (ГБ)': 8, 'Кант': '—' }, url: 'https://lalafo.kg/ad/a?x=1&y=2' }), make(2, { currency: null, price: 0, params: { 'Накопитель': '256 ГБ', 'Кант': '—' } }), make(3, { currency: 'USD', price: null, priceKgs: 9999 })]
   const { html } = draw(cards, ['RAM', 'Накопитель', 'Кант', 'Фальшивая метка'])
-  expect(html).toContain('Модель &lt;A&gt;</a><br/>ОЗУ: 8 ГБ · Кант: «—»')
-  expect(html).toContain('Товар 2</a><br/>Накопитель: 256 ГБ · Кант: «—»')
+  expect(html).toContain('<th align="left">ОЗУ · Накоп. · Кант</th>')
+  expect(html).toContain('Модель &lt;A&gt;</a></td><td valign="top">8 ГБ · — · «—»</td>')
   expect(html).toContain('x=1&amp;y=2'); expect(html).toContain('0 валюта не указана'); expect(html).toContain('Цена не указана')
   expect(html).not.toContain('9999'); expect(html).not.toContain('Фальшивая метка')
-  expect(html).toContain('<th>2</th><td>— · 256 ГБ · «—»</td>')
+  expect(html).toContain('Товар 2</a></td><td valign="top">— · 256 ГБ · «—»</td>')
+  expect(html).toContain('Товар 3</a></td><td valign="top">— · — · —</td>')
+  expect(html).toContain('<th align="left">Вариант · Цена ↑</th>')
+  expect(html.match(/8 ГБ/g)).toHaveLength(1)
   const [visible, meta] = html.split('<details><summary>Как отбирали')
-  expect(visible!.split('<details>')[0]).toContain('<b>3 001 сом</b> · <a')
+  expect(visible).toContain('>1. <b>3 001 сом</b><br/><a')
   expect(visible).not.toContain('Собрано'); expect(meta).toContain('без курса не проверено: 3')
 })
 
@@ -24,7 +27,8 @@ test('shared facts lift only on this page; unknown condition legend binds to the
   const cards = [1, 2, 3].map(n => make(n, { params: { 'ОЗУ (ГБ)': 16 }, decision: { fit: 'possible', evidence: 'weak', condition: n === 2 ? 'used' : 'unknown', risk: 'none', warnings: n === 2 ? [] : ['Состояние в источнике не указано.'] }, desc: n === 1 ? 'Включается.\nНо без кабеля не работает.' : '' }))
   const { html, keyboard } = draw(cards, ['RAM'], 19)
   expect(html).toContain('С оговорками: 3'); expect(html).toContain('У всех: ОЗУ 16 ГБ'); expect(html).not.toContain('>Кратко</th>')
-  expect(html).toContain('<b>20.</b>*'); expect(html).not.toContain('<b>21.</b>*'); expect(html).toContain('<b>22.</b>*')
+  expect(html).toContain('>20.* <a'); expect(html).toContain('>21. <a'); expect(html).toContain('>22.* <a')
+  expect(html.match(/<th /g)).toHaveLength(2)
   expect(html).toContain('Товар 1</a><br/>«Включается. Но без кабеля не работает.»');expect(html.match(/Состояние (?:в источнике )?не указано/g)).toHaveLength(1)
   expect(JSON.stringify(keyboard)).toContain('r:owned:n:21'); expect(JSON.stringify(keyboard)).not.toContain('/ad/')
   const legacy = draw(cards, ['RAM'], 19, true).html
@@ -51,7 +55,7 @@ test('long opaque seller links are never truncated, skipped or counted as hidden
 test('source title compression keeps distinguishing suffixes and never promotes a dependent clause', () => {
   const cards = ['Белый, 100 %', 'Синий, 87 %'].map((s, i) => make(i, { title: 'IPhone 13, Б/у, 128 ГБ, ' + s }))
   const html = draw(cards).html
-  expect(html).toContain('<p>IPhone 13, Б/у, 128 ГБ</p>'); expect(html).toContain('>Белый, 100 %</a>'); expect(html).toContain('>Синий, 87 %</a>')
+  expect(html).toContain('<caption>IPhone 13, Б/у, 128 ГБ</caption>'); expect(html).toContain('>Белый, 100 %</a>'); expect(html).toContain('>Синий, 87 %</a>')
   const mixed = cards.map((c, i) => ({ ...c, title: `Работает, ${i ? 'если заменить плату' : 'но только от сети'}` }))
   for (const card of mixed) expect(draw(mixed).html).toContain(`>${card.title}</a>`)
 })
@@ -66,7 +70,7 @@ test('notification keeps caveated group and working standalone source; empty sea
   const card = make(1, { budgetTextEvidence: '27 000 сом в месяц', price: null, decision: { fit: 'possible', risk: 'rental_period_missing', evidence: 'weak', condition: 'unknown', warnings: [] } })
   const { html } = notification([card], { userWant: '<офис>', queries: [] })
   expect(html).toContain('&lt;офис&gt;'); expect(html).toContain('В описании: «27 000 сом в месяц»'); expect(html).toContain('С оговорками: 1')
-  expect(html).toContain(`<b>Цена не указана</b> · <a href="${card.url}">`)
+  expect(html).toContain(`<b>Цена не указана</b></td><td valign="top">1. <a href="${card.url}">`)
   expect(() => notification(Array(6).fill(card), { userWant: '', queries: [] })).toThrow()
   expect(JSON.stringify(emptyResult(found([]), 'empty').keyboard)).toContain('r:empty:bell')
 })
@@ -93,8 +97,8 @@ test('offices prioritize location, keep caveats with the right numbers and skip 
   expect(table).toContain('Сдаю офис целиком, 43 м², с отдельным входом</a>')
   expect(table).toContain('Бишкек · Филармония')
   expect(table).not.toMatch(/«м»|«Сдаю помещение|Состояние не указано|нет важной детали|Колл-центр/)
-  expect(table).toContain('<br/>Ош</p>')
-  expect(table.split('<b>48.</b>')[1]).toContain('Уточните, за какой период указана цена')
+  expect(table).toContain('<br/>Ош</td>')
+  expect(table.split('>48. <a')[1]).toContain('Уточните, за какой период указана цена')
   expect(table).toContain('«Можно все вместе либо по отдельности.»')
   expect(foot).toContain('Не все условия запроса подтверждены: № 46<')
   expect(foot).toContain('№ 46</b> Колл-центр, Нотариус, В бизнес центре, С ремонтом')
@@ -106,7 +110,7 @@ test('do not split a seller restriction or fill empty columns with repeats', () 
   const title = 'Сдаю Часть офиса: 12 м², только ночью, без мебели'
   const { html } = draw([make(1, { title, desc: 'м' }), make(2, { title: 'Офис', desc: 'Офис.' })])
   expect(html).toContain(`${title}</a>`)
-  expect(html).not.toContain('<table')
+  expect(html.match(/<th /g)).toHaveLength(2)
   expect(html).not.toContain('«м»')
   const extra = draw([make(3, { title: 'Кабинет', city: 'Ош', desc: 'Адрес: Алымбек-Датка 281.\n\n' + 'Длинное описание. '.repeat(10) })])
   expect(extra.html).toContain('Ош · «Адрес: Алымбек-Датка 281.»')
@@ -184,13 +188,107 @@ test('short tablet rows preserve distinguishing attributes and never collapse a 
     desc:i ? 'Tab A8 на 128 ГБ' : 'Tab A7',
   }))
   const html = draw(cards).html
-  expect(html).toContain('Tab A7</a><br/>64 ГБ · Wi-Fi · Б/у · Чёрный')
-  expect(html).toContain('Tab A8 на 128 ГБ</a><br/>память 64 ГБ · Wi-Fi · Б/у · Серый')
+  expect(html).toContain('У обоих: Б/у · Wi-Fi')
+  expect(html.match(/Wi-Fi/g)).toHaveLength(1)
+  expect(html).toContain('Tab A7</a><br/>64 ГБ · Чёрный')
+  expect(html).toContain('Tab A8 на 128 ГБ</a><br/>память 64 ГБ · Серый')
   expect(html).not.toContain('Классический цвет')
 })
 
 test('compact mobile rows keep the state and put capacity ahead of accessories', () => {
   const card = make(1, {title:'Планшет', desc:'Tab B8\nПамять: 128 GB\nВ комплекте чехол и кабель'})
-  expect(draw([card]).html).toContain('Tab B8</a> · Б/у<br/>128 ГБ · Комплект: чехол и кабель')
+  expect(draw([card]).html).toContain('Tab B8</a><br/>Б/у · 128 ГБ · Комплект: чехол и кабель')
   expect(draw([card],[],0,true).html).toContain('Б/у · 128 ГБ · Комплект: чехол и кабель')
+})
+
+test('price leads one native table; currency is shared only on a complete uniform page', () => {
+  const cards = [make(1,{price:0}),make(2,{price:1234567,currency:'сом'}),make(3,{price:45,currency:'USD'})]
+  const uniform = draw(cards.slice(0,2)).html
+  expect(uniform.match(/<table striped>/g)).toHaveLength(1)
+  expect(uniform).toContain('<th align="right">сом ↑</th><th align="left">Вариант</th>')
+  expect(uniform.match(/сом/g)).toHaveLength(1)
+  expect(uniform).toContain('<b>0</b></td><td valign="top">1. <a')
+  expect(uniform).toContain('<b>1 234 567</b></td><td valign="top">2. <a')
+  expect(uniform).not.toContain('Сравнить по номерам')
+  const mixed = draw(cards).html
+  expect(mixed).toContain('<b>1 234 567 сом</b>')
+  expect(mixed).toContain('<b>45 USD</b>')
+  const tail = page(cards,2,0,'next',found(cards),'asc',false,true)
+  expect(tail.html).toContain('<th align="right">USD ↑</th>')
+  for (const patch of [{price:null}, {currency:null}]) {
+    const html = draw([make(1),make(2,patch)]).html
+    expect(html).toContain('<th align="right">Цена ↑</th>')
+    expect(html).toContain('<b>3 001 сом</b>')
+  }
+})
+
+test('long bundles stay intact by number, while damage stays visible in the correct row', () => {
+  const kit = 'по фото: Кабель; Чехол; Защитное стекло; Коробка'
+  const cards = [make(1),make(2,{desc:'Комплектация по фото:\n- Кабель\n- Чехол\n- Защитное стекло\n- Коробка\n\nЕсть трещина на корпусе.'})]
+  const {html} = draw(cards,[],12)
+  const [table, more] = html.split('<details><summary>Детали по номерам</summary>')
+  expect(table).not.toContain(kit)
+  expect(table!.split('>14. <a')[1]).toContain('Есть трещина на корпусе.')
+  expect(more).toContain(`<b>№ 14</b> Комплект: ${kit}`)
+})
+
+test('a missing or broken bundle item is not folded with secondary details', () => {
+  for (const warning of ['Блок питания отсутствует','Без зарядки','Чехол повреждён','Кабель только за доплату']) {
+    const kit = `Коробка; Защитное стекло; Инструкция; ${warning}`
+    const {html} = draw([make(1),make(2,{params:{Комплектация:kit}})])
+    expect(html.split('</table>')[0]!.split('>2. <a')[1]).toContain(`Комплект: ${kit}`)
+  }
+})
+
+test('short differences get a separate column without repeating the price sort or shared facts', () => {
+  const cards = [8,16].map((ram,i) => make(i,{params:{RAM:`${ram} ГБ`,SSD:'256 ГБ'}}))
+  const r = found(cards,['RAM','SSD'])
+  for (const sort of ['desc','fit'] as const) {
+    const {html} = page(cards,0,0,'test',r,sort,false,false)
+    expect(html.match(/<th /g)).toHaveLength(3)
+    expect(html.match(/256 ГБ/g)).toHaveLength(1)
+    expect(html).toContain('>ОЗУ</th>')
+    expect(html).toContain('Товар 0</a></td><td valign="top">8 ГБ</td>')
+    expect(html).not.toContain('Цена ↓')
+    if (sort === 'desc') expect(html).toContain('>сом ↓</th>')
+    else expect(html).toContain('По соответствию')
+  }
+})
+
+test('tablet listings show a short bundle and battery reading once without duplicating GB and ГБ', () => {
+  const title = 'Планшет, Apple, память 64 ГБ, 10" - 11", Wi-Fi, Б/у, Классический цвет - Серый'
+  const cards = [
+    make(11,{title,desc:'iPad Air 3\nПамять: 64 GB\nАккумулятор:\nСостояние: 90%\nВерсия: WI-FI+sim'}),
+    make(12,{title,desc:'iPad Air 3\nВ комплекте коробка, чехол книжка на 360 и зарядка'}),
+    make(17,{title,desc:'iPad Air 5 (2022)\nПроцессор: Apple M1\nЭкран: 10,9 дюйма Liquid Retina\nБлок питания отсутствует.'}),
+  ]
+  const [table] = draw(cards,[],10).html.split('</table>')
+  const rows = table!.split('<tr><td')
+  expect(rows[0]).toContain('У всех: Apple · Б/у · Wi-Fi')
+  expect(rows[1]!.match(/64\s*(?:GB|ГБ)/giu)).toHaveLength(1)
+  expect(rows[1]).toContain('Сост. АКБ: 90%')
+  expect(rows[1]).toContain('WI-FI+sim')
+  expect(rows[2]).toContain('Комплект: коробка, чехол книжка на 360 и зарядка')
+  expect(rows[3]).toContain('Apple M1 · 10,9″ Liquid Retina')
+  expect(rows[3]).toContain('Блок питания отсутствует.')
+  expect(draw(cards,['Память']).html.split('<tr><td')[1]!.match(/64\s*(?:GB|ГБ)/giu)).toHaveLength(1)
+})
+
+test('never merge different, incomplete or qualified tablet capacities', () => {
+  for (const value of ['128 GB','64 ТБ','64 GB (доступно около 51 ГБ)','доступно 64 ГБ']) {
+    const card = make(1,{title:'Планшет, память 64 ГБ, Б/у',desc:'iPad Air 3',params:{Память:value}})
+    const {html} = draw([card])
+    expect(html).toContain('память 64 ГБ')
+    expect(html).toContain(`Память: ${value}`)
+  }
+})
+
+test('same-model offers retain distinguishing colours alongside the whole short kit', () => {
+  const cards = ['Чёрный','Золотой'].map((color,i) => make(i,{
+    title:`Планшет, Apple, 10" - 11", Wi-Fi, Б/у, Классический цвет - ${color}`,
+    desc:'iPad Air 3 поколения на 64гб\nВ комплекте коробка, чехол книжка на 360 и зарядка',
+  }))
+  const listing = draw(cards).html.split('</table>')[0]!
+  expect(listing).toContain('Чёрный · Комплект: коробка, чехол книжка на 360 и зарядка')
+  expect(listing).toContain('Золотой · Комплект: коробка, чехол книжка на 360 и зарядка')
 })

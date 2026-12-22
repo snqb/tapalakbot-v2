@@ -75,6 +75,14 @@ export function parameters(card: Card): Map<string, Fact> {
 }
 export const knownName = (s: string) => Object.hasOwn(names, s) ? s : null
 export const valueText = (s?: string) => s == null ? '—' : s === '—' || s.includes('·') ? `«${s}»` : s
+
+// Only complete capacities are interchangeable. Free space, limits and
+// compound measurements must retain their original wording.
+export function memorySize(text: string) {
+  const match = /^([1-9]\d{0,3})\s*(гб|gb|тб|tb)$/iu.exec(text)
+  if (match) return `${match[1]} ${/^(гб|gb)$/iu.test(match[2]!) ? 'ГБ' : 'ТБ'}`
+}
+
 export function detailFacts(c: Card, params: Map<string, Fact>): Fact[] {
   const facts = [...params.values()]
   const fields = [['Город', c.city], ['Год', c.year], ['Пробег', c.mileage], ['Двигатель', c.engine], ['Коробка передач', c.gearbox]] as const

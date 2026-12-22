@@ -33,7 +33,9 @@ export type CatalogPage = View & {
 export function page(cards: Match[], start: number, offset: number, token: string, results: Results, sort: Sort, menu: boolean, back: boolean, legacy = false): CatalogPage {
   if (!Number.isSafeInteger(start) || start < 0 || start >= cards.length || !Number.isSafeInteger(offset) || offset < 0) throw new RangeError('Invalid group cursor')
   const fields = requested(results.spec.compareBy), first = start + offset + 1, label = cards[start]!.decision.fit === 'direct' ? 'Подходят под запрос' : 'С оговорками'
-  const header = (n: number) => `<b>${label}: ${cards.length}</b>${start > 0 || n < cards.length ? ` · № ${first}${n === 1 ? '' : '–' + (first + n - 1)}` : ''} · ${sortLabel[sort]}`
+  const order = legacy || sort === 'fit' ? ` · ${sortLabel[sort]}` : ''
+  const arrow = sort === 'asc' ? ' ↑' : sort === 'desc' ? ' ↓' : ''
+  const header = (n: number) => `<b>${label}: ${cards.length}</b>${start > 0 || n < cards.length ? ` · № ${first}${n === 1 ? '' : '–' + (first + n - 1)}` : ''}${order}`
   const btn = control('r', token)
   const controls = (n: number) => {
     const rows: Button[][] = [Array.from({ length: Math.min(n, 5) }, (_, i) => btn(`№ ${first + i}`, `n:${first + i}`))]
@@ -55,7 +57,7 @@ export function page(cards: Match[], start: number, offset: number, token: strin
   const photos = legacy ? undefined : new FirstPhotos()
   for (let i = start; i < cards.length; i++) {
     const c = cards[i]!, hasLink = webUrl(c.url)
-    tags += (legacy ? 2 : 3) + Number(hasLink)
+    tags += (legacy ? 2 : 4) + Number(hasLink)
     bytes += hasLink ? Buffer.byteLength(esc(c.url)) : 0
     if (legacy ? bytes > 4096 : tags > 499 || bytes > 32767) break
     if (photos && !photos.add(c, i + offset + 1)) break
@@ -91,7 +93,7 @@ export function page(cards: Match[], start: number, offset: number, token: strin
     for (let n = rows.length; n; n--) {
       const info = hint(n)
       const visible = n === rows.length ? rows : rows.slice(0, n)
-      const render = (hints?: Map<number, string>) => table(visible, fields, header(n), hints) + (info ? `<p>${info}</p>` : '')
+      const render = (hints?: Map<number, string>) => table(visible, fields, header(n), hints, arrow) + (info ? `<p>${info}</p>` : '')
       let body = render()
       const last = first + n - 1
       const gallery = photos!.through(last, n).html

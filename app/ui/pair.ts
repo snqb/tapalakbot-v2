@@ -2,7 +2,7 @@ import type { Spec, Visible } from '../domain'
 import { amount, esc, link, rich } from './base'
 import { fixedUnit } from './price'
 import { displayFacts } from './description'
-import { requested, valueText, type Fact } from './facts'
+import { memorySize, requested, valueText, type Fact } from './facts'
 import { comparable, project } from './table'
 
 // The billing period and area may be different even for identical rental prices.
@@ -10,11 +10,6 @@ function priceGap(a: Visible, b: Visible, rental: boolean) {
   const currency = fixedUnit(a)
   if (rental || !currency || currency !== fixedUnit(b)) return 0
   return b.price! - a.price!
-}
-
-function memorySize(text: string) {
-  const match = /^([1-9]\d{0,3})\s*(гб|gb|тб|tb)$/iu.exec(text)
-  if (match) return `${match[1]} ${/^(гб|gb)$/iu.test(match[2]!) ? 'ГБ' : 'ТБ'}`
 }
 
 // Only a complete, labelled title field or an explicit mobile device capacity.

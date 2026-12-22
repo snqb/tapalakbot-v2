@@ -1,7 +1,7 @@
 import type { Match } from '../domain'
-import { esc, link, money } from './base'
-import { detailFacts, knownName, valueText, type Fact } from './facts'
-import { displayFacts } from './description'
+import { amount, esc, link, money, unit } from './base'
+import { detailFacts, knownName, memorySize, valueText, type Fact } from './facts'
+import { canFoldKit, displayFacts } from './description'
 import { brief, officeTitle, repeats } from './brief'
 import { guidance, missing, sellerDetail, sourceCondition, uncertain, unknown, weak } from './guidance'
 import { projectTitle, titleLayout, type Projection } from './titles'
@@ -13,6 +13,8 @@ interface Row extends Projection {
   notes: string[]
   summary?: string
   inlineState?: string
+  parts: string[]
+  secondary: string[]
   office?: ReturnType<typeof officeTitle>
   price: string
 }
@@ -26,7 +28,9 @@ export function project(c: Match, fields: string[], number: number, rental = fal
   const office = officeTitle(title)
   const extra: string[] = []
   const kit = params.get('комплектация')
-  if (kit && !fields.includes('комплектация') && !repeats(heading, kit.value)) extra.push(formatFact(kit))
+  const bundle = kit && !fields.includes('комплектация') && !repeats(heading, kit.value) ? formatFact(kit) : undefined
+  const secondary = bundle && kit && kit.value.length > 40 && canFoldKit(kit.value) ? [bundle] : []
+  if (bundle) extra.push(bundle)
   const remaining = 4 - slots.filter(Boolean).length
   for (const [name, fact] of params) {
     if (extra.length >= remaining) break
@@ -45,28 +49,34 @@ export function project(c: Match, fields: string[], number: number, rental = fal
   const mobile = /^(?:планшет|смартфон|телефон)(?:, |$)/iu.test(c.title)
   const inlineState = mobile && showState && title.length <= 10 && (state === 'Б/у' || state === 'Новое') ? state : undefined
   if (showState && !inlineState) extra.push(state)
-  if (mobile && !attributes && !fields.includes('память')) {
-    const memory = params.get('память')
-    if (memory && /^\d+\s*(?:гб|тб|gb|tb)$/iu.test(memory.value)) {
-      const index = extra.indexOf(formatFact(memory))
-      if (index >= 0) {
-        extra.splice(index, 1)
-        extra.unshift(memory.value.replace(/GB$/iu, 'ГБ').replace(/TB$/iu, 'ТБ'))
-      }
-    }
+  const memory = mobile ? params.get('память') : undefined
+  const size = memory && memorySize(memory.value)
+  const memoryIndex = memory ? extra.indexOf(formatFact(memory)) : -1
+  const titleHasSize = /\d\s*(?:гб|тб|gb|tb)/iu.test(title)
+  if (!attributes && size && memoryIndex >= 0) {
+    extra.splice(memoryIndex, 1)
+    extra.unshift(size)
   }
   if (attributes) {
     // Only compact complete feed attributes, never fragments of seller prose.
     const parts = attributes.split(' · ').map(s => {
-      if (mobile && !/\d\s*(?:гб|тб|gb|tb)/iu.test(title) && !params.has('память')) {
-        const size = /^память (\d+\s*(?:гб|тб|gb|tb))$/iu.exec(s)
-        if (size) return size[1]!
+      const feed = mobile && /^память (.+)$/iu.exec(s)
+      const capacity = feed && memorySize(feed[1]!)
+      if (capacity && capacity === size) {
+        if (fields.includes('память')) return ''
+        if (memory && memoryIndex >= 0 && extra[memoryIndex] === formatFact(memory)) extra.splice(memoryIndex, 1)
       }
-      return mobile ? s.replace(/^(?:Классический|Детский) цвет - (?=\p{L}+$)/iu, '') : s
+      if (capacity && !titleHasSize && (!memory || capacity === size)) return capacity
+      if (/^\d+" - \d+"$/u.test(s)) secondary.push(s)
+      const color = mobile && /^(?:Классический|Детский) цвет - (\p{L}+)$/iu.exec(s)
+      if (!color) return s
+      // Colour can be the only difference between equal-priced variants.
+      return color[1]!
     })
-    extra.unshift(...parts)
+    extra.unshift(...parts.filter(Boolean))
   }
-  return { card:c, number, ...projectTitle(title, params, fields), slots, notes, summary:extra.join(' · '), inlineState, office, price:money(c) }
+  return { card:c, number, ...projectTitle(title, params, fields), slots, notes, summary:extra.join(' · '), inlineState,
+    parts:inlineState ? [inlineState, ...extra] : extra, secondary, office, price:money(c) }
 }
 function formatFact({ label, value }: Fact) {
   if (label === 'Состояние аккумулятора') return `Сост. АКБ: ${valueText(value)}`
@@ -100,7 +110,43 @@ function qualifications(rows: Row[]) {
   }
   return { hidden, mark, footer }
 }
-export function table(rows: Row[], fields: string[], header: string, hints?: Map<number, string>) {
+
+// Keep the first column narrow without inferring currency from a conversion or
+// another listing. The header belongs to the delivered page, not the pool.
+function priceColumn(rows: Row[]) {
+  const currency = unit(rows[0]!.card.currency)
+  return currency && rows.every(({card}) => amount(card.price) != null && unit(card.currency) === currency)
+    ? currency : null
+}
+
+const shortLabels = new Map([
+  ['Процессор', 'CPU'], ['Коробка передач', 'КПП'], ['Накопитель', 'Накоп.'],
+  ['Состояние аккумулятора', 'Сост. АКБ'], ['Комплектация', 'Комплект'],
+])
+
+function compactFact(part: string) {
+  if (/^Процессор: Apple M\d(?: Pro| Max| Ultra)?$/iu.test(part)) return part.slice('Процессор: '.length)
+  const screen = /^Экран: (\d{1,2}(?:[.,]\d+)?) дюйм(?:а|ов)?( (?:Liquid )?Retina)?$/iu.exec(part)
+  if (screen) return `${screen[1]}″${screen[2] ?? ''}`
+  return part
+}
+
+function rowFacts(row: Row, common: Set<string>, many: boolean) {
+  const parts = row.parts.filter(s => !common.has(s))
+  const compact = many && parts.join(' · ').length > 40
+  const brief: string[] = [], more: string[] = []
+  for (const part of parts) {
+    // Never clip a kit, move a warning or hide a conflicting capacity.
+    if (compact && row.secondary.includes(part)) more.push(part)
+    else brief.push(compactFact(part))
+  }
+  const kit = brief.findIndex(s => s.startsWith('Комплект: '))
+  if (kit >= 0) brief.push(...brief.splice(kit, 1))
+  if (row.office) more.push(row.office.extra)
+  return { brief:brief.join(' · '), more:more.join(' · ') }
+}
+
+export function table(rows: Row[], fields: string[], header: string, hints?: Map<number, string>, arrow = '') {
   const first = rows[0]!, titles = titleLayout(rows), all = rows.length > 1
   const { hidden, mark, footer } = qualifications(rows)
   const shared: string[] = [], varying: { i: number; label: string }[] = []
@@ -115,42 +161,67 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
       if (rows.some(r => !r.slots[i])) holes = true
     }
   })
-  const commonSummary = all && first.summary && rows.every(r => r.summary === first.summary)
-    && (rows.every(r => r.summary === r.card.city) || ['Б/у', 'Новое'].includes(first.summary))
-  if (commonSummary) shared.push(first.summary === first.card.city ? `Город: ${first.summary}` : first.summary!)
+  const currency = priceColumn(rows)
+  const common = new Set<string>()
+  if (all) {
+    // A generic feed title may remain intact on some rows. Count only
+    // explicit atoms, not brand guesses inferred from a model name.
+    const feedBrand = (r: Row) => /^(?:Планшет|Смартфон|Телефон), (Apple|Samsung|Xiaomi|Huawei|Lenovo), /u.exec(r.card.title)?.[1]
+    const brand = feedBrand(first)
+    if (brand && rows.some(r => r.parts.includes(brand)) && rows.every(r => feedBrand(r) === brand)) common.add(brand)
+    for (const attribute of ['Б/у', 'Новое', 'Wi-Fi']) {
+      if (rows.some(r => r.parts.includes(attribute)) &&
+          rows.every(r => r.parts.includes(attribute) || r.fields.includes(attribute))) common.add(attribute)
+    }
+    shared.push(...common)
+    const city = first.card.city
+    if (city && rows.every(r => r.card.city === city && r.summary === city)) {
+      shared.push(`Город: ${city}`)
+      common.add(city)
+    }
+  }
   const prefix = titles.shared || !all ? '' : rows.length === 2 ? 'У обоих: ' : 'У всех: '
   const caption = [titles.caption, shared.length && prefix + shared.join(' · ')].filter(Boolean).join(' · ')
-  const legend = mark ? '* Состояние не указано' : ''
-  let html = `<p>${header}${legend ? ' · ' + esc(legend) : ''}</p>`
-  if (caption) html += `<p>${esc(caption)}</p>`
-  const comparison: string[] = []
+  const legend = [mark && '* Состояние не указано', holes && '— нет данных'].filter(Boolean).join(' · ')
+  const heading = varying.map(f => shortLabels.get(f.label) ?? f.label).join(' · ')
+  const priceLabel = esc((currency ?? 'Цена') + arrow)
+  // Telegram has no responsive CSS. For wide comparisons use two columns
+  // instead of squeezing the price or pushing the final field off screen.
+  const stacked = !!heading && (!currency || varying.length > 2 || /\S{11}/u.test(heading) || rows.some(r =>
+    /\S{11}/u.test(r.title) || r.notes.some(note => !hidden.has(note) && /\S{11}/u.test(note)) ||
+    varying.some(({ i }) => /\S{11}/u.test(r.slots[i]?.value ?? ''))))
+  let html = `<p>${header}</p><table striped>${caption ? `<caption>${esc(caption)}</caption>` : ''}`
+  html += stacked ? `<tr><th align="left">Вариант · ${priceLabel}</th>`
+    : `<tr><th align="right">${priceLabel}</th><th align="left">Вариант</th>`
+  html += (heading ? `<th align="left">${esc(heading)}</th>` : '') + '</tr>'
   const extras: string[] = []
   for (let j = 0; j < rows.length; j++) {
     const r = rows[j]!
-    const lead = r.notes.filter(s => !hidden.has(s)).join(' · ')
-    const values = varying.flatMap(({ i }) => r.slots[i] ? [formatFact(r.slots[i]!)] : [])
-    if (all && varying.length) {
-      const cells = varying.map(({ i }) => valueText(r.slots[i]?.value)).join(' · ')
-      comparison.push(`<tr><th>${r.number}</th><td>${esc(cells)}</td></tr>`)
-    }
-    if (!commonSummary && r.summary) values.push(r.summary)
+    const notes = r.notes.filter(s => !hidden.has(s))
+    const { brief, more } = rowFacts(r, common, all)
     const star = mark && r.notes.includes(unknown) ? '*' : ''
     const label = r.office?.label ?? titles.labels[j]!.replace(/^:\s+(?=\d)/u, '')
-    if (r.office) extras.push(`<b>№ ${r.number}</b> ${esc(r.office.extra)}`)
-    // Both the amount and the seller link must work without scrolling a native table.
-    html += `<p><b>${r.number}.</b>${star} <b>${esc(r.price)}</b> · ${link(label, r.card.url)}`
-    if (r.inlineState) html += ` · ${esc(r.inlineState)}`
-    if (values.length) html += `<br/>${esc(values.join(' · '))}`
-    if (lead) html += `<br/>${esc(lead)}`
+    if (more) extras.push(`<b>№ ${r.number}</b> ${esc(more)}`)
+    const price = currency ? amount(r.card.price)! : r.price
+    const align = currency || (unit(r.card.currency) && amount(r.card.price) != null) ? ' align="right"' : ''
+    const number = `${r.number}.${star}`
+    html += stacked ? `<tr><td valign="top">${number} <b>${esc(price)}</b><br/>`
+      : `<tr><td${align} valign="top"><b>${esc(price)}</b></td><td valign="top">${number} `
+    html += link(label, r.card.url)
+    if (brief) html += `<br/>${esc(brief)}`
+    if (notes.length) html += `<br/>${esc(notes.join(' · '))}`
     const hint = hints?.get(r.number)
     if (hint) html += `<br/>${esc(hint)}`
-    html += '</p>'
+    html += '</td>'
+    if (heading) {
+      const cells = varying.map(({ i }) => valueText(r.slots[i]?.value))
+      html += `<td valign="top">${esc(cells.join(' · '))}</td>`
+    }
+    html += '</tr>'
   }
-  if (comparison.length) {
-    const heading = esc(varying.map(f => f.label).join(' · '))
-    html += `<details><summary>Сравнить по номерам</summary><table striped><tr><th>№</th><th>${heading}</th></tr>${comparison.join('')}</table>${holes ? '<p>— нет данных</p>' : ''}</details>`
-  }
+  html += '</table>'
+  if (legend) footer.unshift(legend)
   if (footer.length) html += `<p>${footer.join('<br/>')}</p>`
-  if (extras.length) html += `<details><summary>Назначение и удобства по номерам</summary><p>${extras.join('<br/>')}</p></details>`
+  if (extras.length) html += `<details><summary>Детали по номерам</summary><p>${extras.join('<br/>')}</p></details>`
   return html
 }

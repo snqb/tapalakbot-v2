@@ -17,6 +17,13 @@ const typeFirst = new RegExp(`^${memory}\\s+${capacity}$`, 'iu')
 const cpu = /^(?:(?:intel\s+)?(?:core\s+)?i[3579][ -]?\d{3,5}[a-z]{0,3}|(?:amd\s+)?ryzen\s+[3579]\s+\d{4}[a-z]{0,3}|apple m\d(?: pro| max| ultra)?)$/iu
 const gpu = /^(?:(?:nvidia\s+)?(?:geforce\s+)?(?:rtx|gtx)\s*\d{3,4}(?:\s*ti)?|(?:amd\s+)?(?:radeon\s+)?rx\s*\d{3,4}(?:\s*xt)?)$/iu
 
+// A bundle can come from structured parameters or a whole list of bullets,
+// neither of which has necessarily passed the single-line qualifier checks.
+export function canFoldKit(value: string) {
+  return !uncertain.test(value) && !issue.test(value) &&
+    !/(?:потерян|утерян|разряд|нерабоч|сломал|повреж|отсутств|неполный|broken|missing|damaged)/iu.test(value)
+}
+
 function pair(text: string): [string, string] | undefined {
   const tagged = /^([\p{L} -]{2,32}?)\s*(?:[:：=]|\s[–—-])\s*(.+)$/u.exec(text)
   if (tagged && supported.test(tagged[1]!)) return [tagged[1]!, tagged[2]!]

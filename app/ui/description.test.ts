@@ -12,17 +12,21 @@ function render(card: Match, legacy = false) {
   return page([card], 0, 0, 'test', found, 'asc', false, false, legacy).html
 }
 
-test('show the price outside the table and link the specific model from a seller description', () => {
+test('the first table column is price, followed by the specific model and ordered values', () => {
   const card = listing('Продаю Lenovo ThinkPad T480\n• Процессор: Intel Core i5-8350U\n16 ГБ ОЗУ, SSD 512 ГБ\nБатарея держит два часа.\nЕсть трещина на корпусе.')
   const original = structuredClone(card)
   for (const html of [render(card), render(card, true), notification([card],results().spec).html]) {
-    expect(html).toContain(`18 000 сом</b> · <a href="${card.url}">Lenovo ThinkPad T480</a>`)
+    expect(html).toContain(`<a href="${card.url}">Lenovo ThinkPad T480</a>`)
     expect(html).toContain('Intel Core i5-8350U')
-    expect(html).toContain('ОЗУ: 16 ГБ')
-    expect(html).toContain('SSD: 512 ГБ')
+    expect(html).toContain('16 ГБ')
+    expect(html).toContain('512 ГБ')
     expect(html).toContain('Батарея держит два часа.')
     expect(html).toContain('Есть трещина на корпусе.')
   }
+  expect(render(card)).toContain('>1. <b>18 000</b><br/><a')
+  expect(render(card)).toContain('CPU · ОЗУ · SSD</th>')
+  expect(render(card)).toContain('Intel Core i5-8350U · 16 ГБ · 512 ГБ</td>')
+  expect(render(card, true)).toContain('18 000 сом</b> · <a')
   expect(render(card, true)).toContain('Процессор: Intel Core i5-8350U')
   expect(card).toEqual(original)
 })
@@ -42,7 +46,8 @@ test('seller qualifiers, capacity limits, conflicting variants and contact data 
   expect(html).toContain('>Ноутбук</a>')
   expect(html).not.toMatch(/32 ГБ|ОЗУ: (?:8|16)|SSD: 512|Ссылка|3000|555|T480/)
   const conflict = render(listing('ОЗУ: 32 ГБ', {params:{RAM:'8 ГБ'}}))
-  expect(conflict).toContain('ОЗУ: 8 ГБ')
+  expect(conflict).toContain('>ОЗУ</th>')
+  expect(conflict).toContain('>8 ГБ</td>')
   expect(conflict).not.toContain('32 ГБ')
 })
 
@@ -120,7 +125,8 @@ test('preserve a whole accessory list as one claim and keep the device specs sep
     expect(html).toContain('с коробкой, зарядкой')
     expect(html).toContain('по фото: Кабель; SSD 512 ГБ; Чехол')
     expect(html).not.toContain('SSD: 512 ГБ')
-    expect(html).toContain('ОЗУ: 8 ГБ')
+    expect(html).toContain('ОЗУ')
+    expect(html).toContain('8 ГБ')
   }
   expect(draft(card, ['Комплектация','SSD'])).toBe('Здравствуйте! Есть ли SSD и какого он объёма?')
   const qualified = render(listing('ОЗУ: 8 ГБ\nВ комплекте:\n- Блок питания\n- Кабель\nтолько за доплату'))

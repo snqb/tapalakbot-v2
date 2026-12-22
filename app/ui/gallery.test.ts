@@ -37,7 +37,8 @@ test('only safe original first photos are shown; duplicates and gaps keep their 
   cards[6]!.images = ['https://img5.lalafo.com/\nignored.jpg']
   const v = page(cards,0,9,'one',found,'asc',false,false)
   const table = v.html.split('<details>')[0]!
-  expect(table).not.toContain('<img'); expect(table).toContain('<b>1\u202f007 сом</b>')
+  expect(table).not.toContain('<img'); expect(table).toContain('<b>1\u202f007</b>')
+  expect(table).toContain('<th align="right">сом ↑</th>')
   expect(v.html).toContain('<details><summary>Фото объявлений · 3 из 8</summary>')
   expect(figures(v.html)).toEqual([[common.replace('&','&amp;'),cards[0]!.url,10],[picture('8'),cards[7]!.url,17]])
   expect(v.html).toContain(`<p><a href="${cards[2]!.url}">Объявление № 12</a> · то же фото, что у № 10.`)
@@ -91,7 +92,7 @@ test('both tables and number bindings are usable while photos wait; a new page f
   await blocked.promise
   const [direct,possible] = d.all('sendRichMessage') as [Call,Call]
   for (const send of [direct,possible]) {
-    expect(send.body.rich_message!.html).toMatch(/<b>1 0\d\d сом<\/b> · <a href=/)
+    expect(send.body.rich_message!.html).toMatch(/<b>1 0\d\d<\/b><\/td><td valign="top">\d+\. <a href=/)
     expect(send.body.rich_message!.html).not.toContain('<img')
     expect(send.body.message_thread_id).toBe(29)
   }
