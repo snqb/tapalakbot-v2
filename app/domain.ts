@@ -44,6 +44,7 @@ export interface Card {
   currency?: string | null
   priceKgs?: number | null
   priceType?: string | null
+  isNegotiable?: boolean
   city?: string | null
   condition?: string | null
   year?: string | number | null

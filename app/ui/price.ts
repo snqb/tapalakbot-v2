@@ -4,7 +4,11 @@ import { amount, unit } from './base'
 // Only compare the displayed asking prices, never converted sort keys or quotes.
 export function fixedUnit(card: Match) {
   if (card.budgetTextEvidence || !card.price || card.price < 0 || !Number.isSafeInteger(card.price)) return
-  if (card.priceType && !/^(?:fixed|exact)$/i.test(card.priceType)) return
+  // Lalafo sends type 1 for both priced and negotiable listings.
+  if (card.isNegotiable) return
+  if (card.priceType === '1') {
+    if (card.isNegotiable !== false) return
+  } else if (card.priceType && !/^(?:fixed|exact)$/i.test(card.priceType)) return
   if (['price_conflict', 'rental_period_missing', 'rental_unconfirmed'].includes(card.decision.risk)) return
   return unit(card.currency) ?? undefined
 }

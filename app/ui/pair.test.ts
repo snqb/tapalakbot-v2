@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { Visible } from '../domain'
 import { results } from '../flow-fixture'
+import { normalize } from '../market/provider'
 import { comparePair } from './pair'
 
 const spec = {userWant:'Ноутбук', queries:['ноутбук'], compareBy:['CPU','RAM','SSD']}
@@ -102,5 +103,19 @@ test('the price premium can buy less memory; never infer a delta from incomparab
   expect(comparePair(left,right,noPlan).html).toContain('№ 21: +2 200 сом · −64 ГБ')
   for (const patch of [{title:'Планшет, память 1 ТБ'}, {price:left.price}, {priceType:'negotiable'}, {currency:'USD'}]) {
     expect(comparePair(left,{...right,...patch},noPlan).html).not.toMatch(/[+−]\d+ [ГТ]Б/)
+  }
+})
+
+test('Lalafo type 1 needs explicit non-negotiable terms for a price and capacity delta', () => {
+  const offer = (card: Visible, gb: number, flag: unknown, type = 1): Visible => ({
+    ...card, ...normalize({id:card.id, url:`/item-${card.id}`, title:`Планшет, память ${gb} ГБ`,
+      price:card.price, currency:'KGS', price_type:type, is_negotiable:flag})!,
+  })
+  const left = offer(first, 64, false), right = offer(second, 128, false)
+  expect(left.priceType).toBe('1')
+  expect(comparePair(right, left, noPlan).html).toContain('№ 21: +2 200 сом · +64 ГБ')
+  for (const other of [offer(first, 64, true), offer(first, 64, undefined),
+    offer(first, 64, 'false'), offer(first, 64, false, 2), {...left, priceType:'fixed', isNegotiable:true}]) {
+    expect(comparePair(other, right, noPlan).html).not.toContain('+2 200')
   }
 })

@@ -74,5 +74,6 @@ export function normalize(row: Row): Card | undefined {
   return { ...specs, id: String(id), title: text(row.title) ?? '', desc: text(row.description ?? row.desc) ?? '', url, images,
     price: numeric(row.price), currency: text(currency), priceKgs: numeric(row.price_kgs ?? row.priceKgs ?? row.price_kgs_equivalent ?? (nationalCurrency === 'KGS' ? national?.price : undefined)),
     priceType: text(row.price_type), city: text(row.city ?? row.location), condition: text(row.condition),
+    isNegotiable: typeof row.is_negotiable === 'boolean' ? row.is_negotiable : undefined,
     year: text(row.year), mileage: text(row.mileage), engine: text(row.engine ?? row.engine_volume), gearbox: text(row.gearbox ?? row.transmission), params: row.params ?? row.parameters ?? row.attributes }
 }
