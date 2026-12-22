@@ -85,6 +85,8 @@ In a new private topic with an implicit name and no custom icon, the first conve
 
 Requested specifications that vary appear once in a separate column, in the requested order. Identical complete values appear once above the rows. A dash means no value is available, not zero or “no”. On mixed pages an asterisk beside a number identifies a repeated unknown condition. Short bundles stay visible. Long unqualified accessory lists and secondary attributes can move to “Детали по номерам”. Equivalent standalone mobile capacities (64 GB and 64 ГБ) need only appear once; retain conflicting values and seller qualifications. Legacy messages label their values inline.
 
+When memory or condition is requested, complete mobile feed attributes can fill otherwise empty comparison cells. A specific mobile model ending in “на 64 ГБ” can supply its capacity. Never infer storage from a card slot, optional upgrade, free space or an accessory. Preserve a conflicting seller value beside the linked listing. A structured condition belongs in the comparison once, not under the title as well.
+
 Explicit model names and specifications from the seller's description can supplement generic headings and missing parameters. The original description remains available in the listing. Source prices, links and selection are unchanged. Same-model listings can share an exact title prefix above the list. Each link keeps distinguishing details, including any title value that disagrees with the comparison fields.
 
 Seller bundle lists stay together, including qualifications such as “по фото”. A drive in an accessories list does not count as an installed drive. The short view prioritizes missing parts, included accessories and measurements over general praise.

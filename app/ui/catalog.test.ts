@@ -271,7 +271,9 @@ test('tablet listings show a short bundle and battery reading once without dupli
   expect(rows[2]).toContain('Комплект: коробка, чехол книжка на 360 и зарядка')
   expect(rows[3]).toContain('Apple M1 · 10,9″ Liquid Retina')
   expect(rows[3]).toContain('Блок питания отсутствует.')
-  expect(draw(cards,['Память']).html.split('<tr><td')[1]!.match(/64\s*(?:GB|ГБ)/giu)).toHaveLength(1)
+  const compared = draw(cards,['Память']).html
+  expect(compared.match(/64\s*(?:GB|ГБ)/giu)).toHaveLength(1)
+  expect(compared).toContain('У всех: Память 64 ГБ')
 })
 
 test('never merge different, incomplete or qualified tablet capacities', () => {
@@ -291,4 +293,101 @@ test('same-model offers retain distinguishing colours alongside the whole short 
   const listing = draw(cards).html.split('</table>')[0]!
   expect(listing).toContain('Чёрный · Комплект: коробка, чехол книжка на 360 и зарядка')
   expect(listing).toContain('Золотой · Комплект: коробка, чехол книжка на 360 и зарядка')
+})
+
+test('requested storage and condition use complete mobile feed atoms once, preserving the linked model and kit', () => {
+  const cards = [
+    make(1,{title:'Планшет, Apple, память 64 ГБ, 10" - 11", Wi-Fi, Б/у, Классический цвет - Черный',desc:'iPad Air 3 поколения на 64гб\nВ комплекте коробка и зарядка'}),
+    make(2,{title:'Планшет, Apple, память 128 ГБ, Wi-Fi, Б/у, Классический цвет - Золотой'}),
+    make(3,{title:'Планшет, Apple, Б/у',desc:'iPad 10 поколения на 256гб с поддержкой сим карты',params:{Состояние:'Б/у'}}),
+  ]
+  const original = structuredClone(cards)
+  const {html} = draw(cards,['Память','Состояние'])
+  expect(html.match(/Б\/у/g)).toHaveLength(1)
+  expect(html).toContain('Состояние Б/у')
+  expect(html).toContain('>Память</th>')
+  expect(html).not.toContain('нет данных')
+  for (const [i,size] of [64,128,256].entries()) {
+    const row = html.split('<tr><td')[i+1]!
+    expect(row).toContain(`href="${cards[i]!.url}"`)
+    expect(row).toContain(`>${size} ГБ</td>`)
+    expect(row.match(/\d+\s*(?:ГБ|GB)/giu)).toHaveLength(1)
+  }
+  expect(html).toContain('>iPad Air 3 поколения</a>')
+  expect(html).toContain('Комплект: коробка и зарядка')
+  expect(html).toContain('Золотой')
+  expect(html).toContain('с поддержкой сим карты')
+  expect(cards).toEqual(original)
+})
+
+test('a missing capacity never becomes free space, removable storage or an optional upgrade', () => {
+  const unknown = ['iPad Air 3 с картой на 64 ГБ','Tab A9 microSD на 64 ГБ','Tab A9 SSD на 64 ГБ',
+    'iPad Air 3\nВ комплекте:\n- Карта на 64 ГБ','iPad Air 3\nПоддерживает до 64 ГБ','iPad Air 3\nСвободно 64 ГБ']
+  const cards = unknown.map((desc,i) => make(i,{title:'Планшет, Б/у',desc}))
+  cards.push(make(unknown.length,{title:'Планшет, память 128 ГБ, Б/у',desc:'iPad 9'}))
+  const {html} = draw(cards,['Память'])
+  expect(html.match(/>—<\/td>/g)).toHaveLength(unknown.length)
+  expect(html).toContain('>128 ГБ</td>')
+  expect(html).not.toContain('>64 ГБ</td>')
+})
+
+test('a conflict or a seller qualification cannot disappear behind a common field', () => {
+  const title = 'Планшет, Apple, память 64 ГБ, Б/у'
+  const {html} = draw([
+    make(1,{title,desc:'iPad Air 3 на 128гб'}),
+    make(2,{title,desc:'iPad Air 4',params:{Память:'64 GB (доступно 51 ГБ)',Состояние:'Новое'}}),
+    make(3,{title,desc:'iPad Air 5',params:{Память:'256 ГБ'}}),
+  ],['Память','Состояние'])
+  const rows = html.split('<tr><td')
+  expect(rows[1]).toContain('на 128гб')
+  expect(rows[1]).toContain('64 ГБ')
+  expect(rows[2]).toContain('64 GB (доступно 51 ГБ) · Новое')
+  expect(rows[2]).toContain('Б/у')
+  expect(rows[3]).toContain('память 64 ГБ')
+  expect(rows[3]).toContain('256 ГБ · Б/у')
+  expect(html).not.toContain('У всех: Память')
+})
+
+test('capacity annotations stay intact and a conflicting seller value stays with its row', () => {
+  const title = 'Планшет, Apple, память 64 ГБ, Wi-Fi, Б/у'
+  const cards = [
+    make(1,{title,desc:'iPad Air 3\nПамять: 64 ГБ (доступно около 51 ГБ)'}),
+    make(2,{title,desc:'iPad Air 4\nПамять: 128 GB',params:{Память:'64 ГБ'}}),
+    make(3,{title,desc:'Apple iPad 7 поколения 64gb'}),
+  ]
+  const rows = draw(cards,['Память']).html.split('<tr><td')
+  expect(rows[1]).toContain('64 ГБ (доступно около 51 ГБ)</td>')
+  expect(rows[1]!.match(/64 ГБ/g)).toHaveLength(1)
+  expect(rows[2]).toContain('В описании: «Память: 128 GB»')
+  expect(rows[2]).toContain('>64 ГБ</td>')
+  expect(rows[3]).toContain('>Apple iPad 7 поколения</a>')
+  expect(rows[3]).not.toContain('64gb')
+})
+
+test('requested condition comes from the source, never a selector guess, and damage remains visible', () => {
+  const title = 'Планшет, Apple, память 64 ГБ'
+  const cards = [
+    make(1,{title,condition:'new'}),
+    make(2,{title}),
+    make(3,{title:title + ', Б/у',condition:'damaged'}),
+  ]
+  const rows = draw(cards,['Состояние','Память']).html.split('<tr><td')
+  expect(rows[1]).toContain('>Новое</td>')
+  expect(rows[1]).not.toContain('Б/у')
+  expect(rows[2]).toContain('>—</td>')
+  expect(rows[2]).not.toContain('Б/у')
+  expect(rows[3]).toContain('Есть повреждение или неисправность')
+  expect(rows[3]).toContain('>—</td>')
+})
+
+test('moving condition out of the title keeps the exact display, processor, kit and missing charger', () => {
+  const card = make(17,{
+    title:'Планшет, Apple, память 64 ГБ, 10" - 11", Wi-Fi, Б/у',
+    desc:'iPad Air 5 (2022)\nПроцессор: Apple M1\nПамять: 64 ГБ\nЭкран: 10,9 дюйма Liquid Retina\nВ комплекте оригинальный кабель\nБлок питания отсутствует.',
+  })
+  const {html} = draw([card],['Память','Состояние'])
+  expect(html).toContain('64 ГБ · Б/у')
+  expect(html).toContain('Apple M1 · 10,9″ Liquid Retina')
+  expect(html).toContain('оригинальный кабель')
+  expect(html).toContain('Блок питания отсутствует.')
 })

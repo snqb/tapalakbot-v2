@@ -20,9 +20,84 @@ interface Row extends Projection {
 }
 export const comparable = /^(?:модель|озу|процессор|ssd|hdd|память|накопитель|видеокарта|экран|дисплей|диагональ|батарея|аккумулятор|состояние аккумулятора|гарантия|пробег|порт[ы]?|скорость|диапазон|мощность|размер|комплектация|год|коробка передач|привод|топливо|площадь|этаж)$/iu
 
-export function project(c: Match, fields: string[], number: number, rental = false, display = displayFacts(c)): Row {
-  const { title, params, detail, defect, attributes, fullTitle:heading } = display
+const mobileCategory = /^(?:планшет|смартфон|телефон)(?:, |$)/iu
+const feedBrand = /^(?:Планшет|Смартфон|Телефон), (Apple|Samsung|Xiaomi|Huawei|Lenovo)(?:, |$)/u
+const feedAttribute = /^(?:память \d+\s*(?:гб|gb|тб|tb)|\d+" - \d+"|Wi[-‑]Fi|[345]G(?: \(LTE\))?|Б\/у|Новое|(?:Классический|Детский) цвет - \p{L}+)$/iu
+const modelStorage = /^((?:Apple )?(?:iPad|iPhone)(?: (?:Air|Pro|Mini|Max|Plus|SE|\d{1,2}[a-z]?|поколения))+) на (\d+\s*(?:гб|gb|тб|tb))(\s+wi[-‐‑]?fi)?$/iu
+
+function explicitSize(value: string) {
+  // An available-space annotation stays attached to the complete seller
+  // value. Only the leading total can match an independent feed attribute.
+  return memorySize(/^(.+?) \(доступно [^()]+\)$/iu.exec(value)?.[1] ?? value)
+}
+
+// The requested column owns a complete source value, even if it came from
+// the structured feed heading rather than the parameter map. Keep the
+// original fullTitle for duplicate checks and the original card for details.
+function fillMobileFields(c: Match, fields: string[], display: ReturnType<typeof displayFacts>, notes: string[]) {
+  if (!mobileCategory.test(c.title) || !fields.some(f => f === 'память' || f === 'состояние')) return
+  const { params } = display
+  const [kind, ...atoms] = c.title.split(', ')
+  const brand = feedBrand.exec(c.title)?.[1]
+  const attributes = brand ? atoms.slice(1) : atoms
+  const structured = attributes.length > 0 && attributes.every(s => feedAttribute.test(s))
+  const generic = display.title === c.title.trim()
+  if (generic && structured) {
+    display.title = brand ? `${kind} ${brand}` : kind
+    display.attributes = attributes.join(' · ')
+  }
+  if (fields.includes('состояние') && !params.has('состояние')) {
+    const source = sourceCondition(c)
+    const states = new Set<string>(structured ? attributes.filter(s => s === 'Б/у' || s === 'Новое') : [])
+    if (source) states.add(source)
+    const [value] = states
+    if (states.size === 1 && (value === 'Б/у' || value === 'Новое')) params.set('состояние', {label:'Состояние', value})
+  }
+  if (!fields.includes('память')) return
+  const sizes = new Set<string>()
+  if (structured) {
+    for (const atom of attributes) {
+      const size = memorySize(/^память (.+)$/iu.exec(atom)?.[1] ?? '')
+      if (size) sizes.add(size)
+    }
+  }
+  // A seller's model can say "iPad Air 3 на 64гб". Do not take numbers
+  // from accessory lists, upgrade limits, or unlabelled RAM/storage pairs.
+  const model = !generic && modelStorage.exec(display.title)
+  const suffix = model && memorySize(model[2]!)
+  if (suffix) sizes.add(suffix)
+  const field = params.get('память')
+  if (field) {
+    const total = explicitSize(field.value)
+    const seller = display.sellerMemory
+    if (seller && seller.value !== field.value && (!total || memorySize(seller.value) !== total)) {
+      notes.push(`В описании: «${seller.label}: ${seller.value}»`)
+    }
+    if (!total) return
+    sizes.add(total)
+  }
+  if (sizes.size === 1) {
+    const value = [...sizes][0]!
+    if (!field || memorySize(field.value)) params.set('память', {label:'Память', value})
+    if (model && suffix) display.title = model[1] + (model[3] ?? '')
+    else if (!generic) {
+      // A bare suffix is not evidence by itself. Remove it only when a
+      // labelled source independently gives the very same capacity.
+      const tail = /^(.+ поколения) (\d+\s*(?:гб|gb|тб|tb))$/iu.exec(display.title)
+      if (tail && memorySize(tail[2]!) === value) display.title = tail[1]!
+    }
+  }
+}
+
+export function project(c: Match, fields: string[], number: number, rental = false, prepared?: ReturnType<typeof displayFacts>): Row {
   const notes = guidance(c)
+  const display = prepared ?? displayFacts(c)
+  // Moving an existing title attribute into a cell must not displace
+  // another fact (e.g. the exact screen size or battery reading).
+  const remaining = 4 - fields.filter(f => display.params.has(f)).length
+  // Pair comparisons have already reconciled their own evidence and notes.
+  if (!prepared) fillMobileFields(c, fields, display, notes)
+  const { title, params, detail, defect, attributes, fullTitle:heading } = display
   if (defect && !notes.some(note => repeats(note, defect))) notes.push(`«${defect}»`)
   const slots = fields.map(f => params.get(f))
   const office = officeTitle(title)
@@ -31,7 +106,6 @@ export function project(c: Match, fields: string[], number: number, rental = fal
   const bundle = kit && !fields.includes('комплектация') && !repeats(heading, kit.value) ? formatFact(kit) : undefined
   const secondary = bundle && kit && kit.value.length > 40 && canFoldKit(kit.value) ? [bundle] : []
   if (bundle) extra.push(bundle)
-  const remaining = 4 - slots.filter(Boolean).length
   for (const [name, fact] of params) {
     if (extra.length >= remaining) break
     if (fact === kit || fields.includes(name) || repeats(heading, fact.value)) continue
@@ -44,13 +118,15 @@ export function project(c: Match, fields: string[], number: number, rental = fal
     const summary = brief(title, detailFacts(c, params), rental, quote)
     if (summary) extra.push(summary)
   }
-  const state = sourceCondition(c) ?? (c.decision.condition === 'used' ? 'Б/у' : c.decision.condition === 'new' ? 'Новое' : undefined)
-  const showState = state && !notes.includes(state) && !repeats(heading, state) && !['unknown', 'damaged'].includes(c.decision.condition)
-  const mobile = /^(?:планшет|смартфон|телефон)(?:, |$)/iu.test(c.title)
+  const state = sourceCondition(c) ?? (fields.includes('состояние') ? undefined :
+    c.decision.condition === 'used' ? 'Б/у' : c.decision.condition === 'new' ? 'Новое' : undefined)
+  const shownState = fields.includes('состояние') ? params.get('состояние')?.value : undefined
+  const showState = state && state !== shownState && !notes.includes(state) && !repeats(heading, state) && !['unknown', 'damaged'].includes(c.decision.condition)
+  const mobile = mobileCategory.test(c.title)
   const inlineState = mobile && showState && title.length <= 10 && (state === 'Б/у' || state === 'Новое') ? state : undefined
   if (showState && !inlineState) extra.push(state)
   const memory = mobile ? params.get('память') : undefined
-  const size = memory && memorySize(memory.value)
+  const size = memory && (fields.includes('память') ? explicitSize(memory.value) : memorySize(memory.value))
   const memoryIndex = memory ? extra.indexOf(formatFact(memory)) : -1
   const titleHasSize = /\d\s*(?:гб|тб|gb|tb)/iu.test(title)
   if (!attributes && size && memoryIndex >= 0) {
@@ -60,6 +136,7 @@ export function project(c: Match, fields: string[], number: number, rental = fal
   if (attributes) {
     // Only compact complete feed attributes, never fragments of seller prose.
     const parts = attributes.split(' · ').map(s => {
+      if (s === shownState && (s === 'Б/у' || s === 'Новое')) return ''
       const feed = mobile && /^память (.+)$/iu.exec(s)
       const capacity = feed && memorySize(feed[1]!)
       if (capacity && capacity === size) {
@@ -121,7 +198,7 @@ function priceColumn(rows: Row[]) {
 
 const shortLabels = new Map([
   ['Процессор', 'CPU'], ['Коробка передач', 'КПП'], ['Накопитель', 'Накоп.'],
-  ['Состояние аккумулятора', 'Сост. АКБ'], ['Комплектация', 'Комплект'],
+  ['Состояние', 'Сост.'], ['Состояние аккумулятора', 'Сост. АКБ'], ['Комплектация', 'Комплект'],
 ])
 
 function compactFact(part: string) {
@@ -166,9 +243,8 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
   if (all) {
     // A generic feed title may remain intact on some rows. Count only
     // explicit atoms, not brand guesses inferred from a model name.
-    const feedBrand = (r: Row) => /^(?:Планшет|Смартфон|Телефон), (Apple|Samsung|Xiaomi|Huawei|Lenovo), /u.exec(r.card.title)?.[1]
-    const brand = feedBrand(first)
-    if (brand && rows.some(r => r.parts.includes(brand)) && rows.every(r => feedBrand(r) === brand)) common.add(brand)
+    const brand = feedBrand.exec(first.card.title)?.[1]
+    if (brand && rows.some(r => r.parts.includes(brand)) && rows.every(r => feedBrand.exec(r.card.title)?.[1] === brand)) common.add(brand)
     for (const attribute of ['Б/у', 'Новое', 'Wi-Fi']) {
       if (rows.some(r => r.parts.includes(attribute)) &&
           rows.every(r => r.parts.includes(attribute) || r.fields.includes(attribute))) common.add(attribute)
