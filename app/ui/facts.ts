@@ -83,6 +83,17 @@ export function memorySize(text: string) {
   if (match) return `${match[1]} ${/^(гб|gb)$/iu.test(match[2]!) ? 'ГБ' : 'ТБ'}`
 }
 
+// Lalafo's product category can be present in parameters even when the
+// title is entirely seller-written. Never equate RAM or a unitless number
+// with device storage, or use a computer's "Объём памяти" as its drive.
+export function mobileDevice(title: string, params: Map<string, Fact>) {
+  return params.has('тип планшета') || /^(?:планшет|телефон|смартфон|(?:Apple )?iPad|(?:Apple )?iPhone)(?:[ ,]|$)/iu.test(title)
+}
+export function mobileVolume(title: string, params: Map<string, Fact>) {
+  const volume = params.get('объем памяти')
+  if (volume && memorySize(volume.value) && mobileDevice(title, params)) return volume
+}
+
 export function detailFacts(c: Card, params: Map<string, Fact>): Fact[] {
   const facts = [...params.values()]
   const fields = [['Город', c.city], ['Год', c.year], ['Пробег', c.mileage], ['Двигатель', c.engine], ['Коробка передач', c.gearbox]] as const

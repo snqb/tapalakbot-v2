@@ -1,6 +1,6 @@
 import type { Card } from '../domain'
 import { repeats } from './brief'
-import { parameters, requested, type Fact } from './facts'
+import { memorySize, mobileDevice, parameters, requested, type Fact } from './facts'
 import { titleOf } from './base'
 
 // Presentation only. Never feed inferred fields back into selection, prices or seller data.
@@ -99,9 +99,10 @@ function detailPriority(text: string) {
   return 1
 }
 
-function sellerFacts(card: Card) {
+function sellerFacts(card: Card, mobile: boolean) {
   const facts = new Map<string, Fact>(), conflicts = new Set<string>()
   let lead: string | undefined, detail: string | undefined, defect: string | undefined
+  let memoryConflict: string | undefined
   let priority = 0
   function consider(text: string) {
     const score = detailPriority(text)
@@ -116,6 +117,11 @@ function sellerFacts(card: Card) {
     if (!key || conflicts.has(key) || value.length > (key === 'комплектация' ? 220 : 72) || !/[\p{L}\d]/u.test(value)) return
     const prior = facts.get(key)
     if (prior && prior.value.toLowerCase() !== value.toLowerCase()) {
+      if (mobile && key === 'память') {
+        const size = memorySize(value)
+        if (size && size === memorySize(prior.value)) return
+        memoryConflict = `В описании указано: «${prior.label}: ${prior.value}» и «${name}: ${value}»`
+      }
       facts.delete(key)
       conflicts.add(key)
     } else facts.set(key, {label: key === key.toLowerCase() ? name : key, value})
@@ -170,6 +176,13 @@ function sellerFacts(card: Card) {
       }
     }
     if (uncertain.test(line) || line.length > 200) continue
+    // A whole, labelled total only. Keep any available-space qualification
+    // with it; an unlabelled number or a separate option is not a total.
+    const storage = mobile && /^(?:объ[её]м памяти|память)(?:\s*[:：]\s*|\s+)(\d+\s*(?:[гт]б|[gt]b))(?:, (доступно (?:~|около )?\d+(?:[.,]\d+)?\s*(?:[гт]б|[gt]b)))?\.?$/iu.exec(line)
+    if (storage && memorySize(storage[1]!)) {
+      add(['Память', storage[1] + (storage[2] ? ` (${storage[2]})` : '')])
+      continue
+    }
     const parts = components(line)
     const pairs = parts.map(pair)
     if (!i && !pairs[0]) {
@@ -186,7 +199,7 @@ function sellerFacts(card: Card) {
   }
   if (conflicts.has('модель')) lead = undefined
   if (priority === 1 && facts.has('комплектация')) detail = undefined
-  return { facts, lead, detail, defect }
+  return { facts, lead, detail, defect, memoryConflict }
 }
 
 const category = /^(?:планшет|ноутбук|ультрабук|телевизор|монитор|телефон|смартфон|роутер|маршрутизатор|компьютер|системный блок|принтер|стиральная машина|холодильник|фотоаппарат|видеокарта|наушники|велосипед)$/iu
@@ -215,14 +228,14 @@ function displayName(card: Card, params: Map<string, Fact>, lead?: string) {
 
 export function displayFacts(card: Card) {
   const params = parameters(card)
-  const { facts, lead, detail, defect } = sellerFacts(card)
+  const { facts, lead, detail, defect, memoryConflict } = sellerFacts(card, mobileDevice(card.title, params))
   if (params.has('модель') && facts.has('модель') && !repeats(params.get('модель')!.value, facts.get('модель')!.value)) {
-    return { params, title:titleOf(card), fullTitle:titleOf(card), attributes:'', detail, defect }
+    return { params, title:titleOf(card), fullTitle:titleOf(card), attributes:'', detail, defect, memoryConflict }
   }
   for (const [key, fact] of facts) {
     if (!params.has(key)) params.set(key, fact)
   }
   const {title, attributes} = displayName(card, params, lead)
   const fullTitle = attributes ? `${title} · ${attributes}` : title
-  return { params, title, fullTitle, attributes, detail, defect, sellerMemory:facts.get('память') }
+  return { params, title, fullTitle, attributes, detail, defect, memoryConflict, sellerMemory:facts.get('память') }
 }

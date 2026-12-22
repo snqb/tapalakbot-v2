@@ -2,7 +2,7 @@ import type { Spec, Visible } from '../domain'
 import { amount, esc, link, rich } from './base'
 import { fixedUnit } from './price'
 import { displayFacts } from './description'
-import { memorySize, requested, valueText, type Fact } from './facts'
+import { memorySize, mobileVolume, requested, valueText, type Fact } from './facts'
 import { comparable, project } from './table'
 
 // The billing period and area may be different even for identical rental prices.
@@ -20,8 +20,8 @@ function pairDisplay(card: Visible) {
   const sizes = new Set<string>()
   const notes: string[] = []
   const field = params.get('память')
-  const memory = display.sellerMemory
-  for (const fact of memory && memory !== field ? [field, memory] : [field]) {
+  const volume = mobileVolume(card.title, params)
+  for (const fact of new Set([field, display.sellerMemory, volume])) {
     if (!fact) continue
     const available = /^(.+?) \(доступно [^()]+\)$/iu.exec(fact.value)
     const size = memorySize(available?.[1] ?? fact.value)
@@ -46,7 +46,7 @@ function pairDisplay(card: Visible) {
     for (const value of sizes) params.set('память', { label:'Память', value })
     display.attributes = display.attributes.split(' · ').filter(s => !/^память \d+\s*(?:гб|gb|тб|tb)$/iu.test(s)).join(' · ')
   }
-  return { display, notes }
+  return { display, notes, volume }
 }
 
 // Anchor both differences to the more expensive listing, even in reverse order.
@@ -85,7 +85,14 @@ function listing(row: Row, gap: number, facts: string[]) {
 export function comparePair(a: Visible, b: Visible, spec: Spec) {
   const rental = !!spec.rentalCategory
   const left = pairDisplay(a), right = pairDisplay(b)
+  // Use one reconciled slot for two complete mobile volume fields. Do not
+  // calculate a difference using a raw value that conflicts with the seller.
   const fields = requested(spec.compareBy)
+  const volume = fields.indexOf('объем памяти')
+  if (volume >= 0 && left.volume && right.volume) {
+    if (fields.includes('память')) fields.splice(volume, 1)
+    else fields[volume] = 'память'
+  }
   // Keep requested fields first. Prefer direct comparisons, then show gaps
   // that would otherwise be buried in one listing's summary.
   const add = (key: string) => {
@@ -113,7 +120,8 @@ export function comparePair(a: Visible, b: Visible, spec: Spec) {
     first.summary = second.summary = undefined
   }
   const gap = priceGap(a, b, rental)
-  const delta = tradeoff(first, second, gap, fields.indexOf('память'))
+  const delta = left.display.memoryConflict || right.display.memoryConflict ? '' :
+    tradeoff(first, second, gap, fields.indexOf('память'))
   const common = shared.length ? `<br/><b>Оба:</b> ${shared.join(' · ')}` : ''
   return rich(`<p>${delta}${listing(first, delta ? 0 : -gap, firstFacts)}<br/>${listing(second, delta ? 0 : gap, secondFacts)}${common}</p>`)
 }

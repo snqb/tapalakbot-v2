@@ -1,6 +1,6 @@
 import type { Match } from '../domain'
 import { amount, esc, link, money, unit } from './base'
-import { detailFacts, knownName, memorySize, valueText, type Fact } from './facts'
+import { detailFacts, knownName, memorySize, mobileVolume, valueText, type Fact } from './facts'
 import { canFoldKit, displayFacts } from './description'
 import { brief, officeTitle, repeats } from './brief'
 import { guidance, missing, sellerDetail, sourceCondition, uncertain, unknown, weak } from './guidance'
@@ -15,6 +15,8 @@ interface Row extends Projection {
   inlineState?: string
   parts: string[]
   secondary: string[]
+  brand?: string
+  accessories?: string
   office?: ReturnType<typeof officeTitle>
   price: string
 }
@@ -22,8 +24,10 @@ export const comparable = /^(?:модель|озу|процессор|ssd|hdd|п
 
 const mobileCategory = /^(?:планшет|смартфон|телефон)(?:, |$)/iu
 const feedBrand = /^(?:Планшет|Смартфон|Телефон), (Apple|Samsung|Xiaomi|Huawei|Lenovo)(?:, |$)/u
-const feedAttribute = /^(?:память \d+\s*(?:гб|gb|тб|tb)|\d+" - \d+"|Wi[-‑]Fi|[345]G(?: \(LTE\))?|Б\/у|Новое|(?:Классический|Детский) цвет - \p{L}+)$/iu
-const modelStorage = /^((?:Apple )?(?:iPad|iPhone)(?: (?:Air|Pro|Mini|Max|Plus|SE|\d{1,2}[a-z]?|поколения))+) на (\d+\s*(?:гб|gb|тб|tb))(\s+wi[-‐‑]?fi)?$/iu
+const feedState = /^(?:Б\/у|Новое|Новый|Новая)$/iu
+const feedAttribute = /^(?:память \d+\s*(?:гб|gb|тб|tb)|\d+" - \d+"|Wi[-‑]Fi|[345]G(?: \(LTE\))?|(?:Классический|Детский) цвет - \p{L}+)$/iu
+const modelStorage = /^((?:Apple )?(?:iPad|iPhone)(?: (?:Air|Pro|Mini|Max|Plus|SE|\d{1,2}[a-z]?|поколения))+(?: sim)?) на (\d+\s*(?:гб|gb|тб|tb))(\s+wi[-‐‑]?fi)?$/iu
+const accessory = /^(?:чехол|кабель|зарядка|стилус|коробка|адаптер|защитное стекло|блок питания|зарядное устройство|наушники)$/iu
 
 function explicitSize(value: string) {
   // An available-space annotation stays attached to the complete seller
@@ -35,12 +39,15 @@ function explicitSize(value: string) {
 // the structured feed heading rather than the parameter map. Keep the
 // original fullTitle for duplicate checks and the original card for details.
 function fillMobileFields(c: Match, fields: string[], display: ReturnType<typeof displayFacts>, notes: string[]) {
-  if (!mobileCategory.test(c.title) || !fields.some(f => f === 'память' || f === 'состояние')) return
+  if (!fields.includes('память') && !fields.includes('состояние')) return
   const { params } = display
+  const mobile = mobileCategory.test(c.title)
+  const volume = mobileVolume(c.title, params)
+  if (!mobile && !volume) return
   const [kind, ...atoms] = c.title.split(', ')
   const brand = feedBrand.exec(c.title)?.[1]
   const attributes = brand ? atoms.slice(1) : atoms
-  const structured = attributes.length > 0 && attributes.every(s => feedAttribute.test(s))
+  const structured = mobile && attributes.length > 0 && attributes.every(s => feedAttribute.test(s) || feedState.test(s))
   const generic = display.title === c.title.trim()
   if (generic && structured) {
     display.title = brand ? `${kind} ${brand}` : kind
@@ -48,13 +55,14 @@ function fillMobileFields(c: Match, fields: string[], display: ReturnType<typeof
   }
   if (fields.includes('состояние') && !params.has('состояние')) {
     const source = sourceCondition(c)
-    const states = new Set<string>(structured ? attributes.filter(s => s === 'Б/у' || s === 'Новое') : [])
+    const states = new Set<string>(structured ? attributes.filter(s => feedState.test(s)) : [])
     if (source) states.add(source)
     const [value] = states
-    if (states.size === 1 && (value === 'Б/у' || value === 'Новое')) params.set('состояние', {label:'Состояние', value})
+    if (states.size === 1 && value && feedState.test(value)) params.set('состояние', {label:'Состояние', value})
   }
-  if (!fields.includes('память')) return
+  if (!fields.includes('память') || fields.includes('объем памяти')) return
   const sizes = new Set<string>()
+  if (volume) sizes.add(memorySize(volume.value)!)
   if (structured) {
     for (const atom of attributes) {
       const size = memorySize(/^память (.+)$/iu.exec(atom)?.[1] ?? '')
@@ -69,6 +77,7 @@ function fillMobileFields(c: Match, fields: string[], display: ReturnType<typeof
   const field = params.get('память')
   if (field) {
     const total = explicitSize(field.value)
+    if (volume && memorySize(volume.value) !== total) notes.push(`${volume.label}: ${volume.value}`)
     const seller = display.sellerMemory
     if (seller && seller.value !== field.value && (!total || memorySize(seller.value) !== total)) {
       notes.push(`В описании: «${seller.label}: ${seller.value}»`)
@@ -76,6 +85,7 @@ function fillMobileFields(c: Match, fields: string[], display: ReturnType<typeof
     if (!total) return
     sizes.add(total)
   }
+  if (!field && volume && sizes.size > 1) notes.push(`${volume.label}: ${volume.value}`)
   if (sizes.size === 1) {
     const value = [...sizes][0]!
     if (!field || memorySize(field.value)) params.set('память', {label:'Память', value})
@@ -92,6 +102,7 @@ function fillMobileFields(c: Match, fields: string[], display: ReturnType<typeof
 export function project(c: Match, fields: string[], number: number, rental = false, prepared?: ReturnType<typeof displayFacts>): Row {
   const notes = guidance(c)
   const display = prepared ?? displayFacts(c)
+  if (display.memoryConflict) notes.push(display.memoryConflict)
   // Moving an existing title attribute into a cell must not displace
   // another fact (e.g. the exact screen size or battery reading).
   const remaining = 4 - fields.filter(f => display.params.has(f)).length
@@ -104,6 +115,8 @@ export function project(c: Match, fields: string[], number: number, rental = fal
   const extra: string[] = []
   const kit = params.get('комплектация')
   const bundle = kit && !fields.includes('комплектация') && !repeats(heading, kit.value) ? formatFact(kit) : undefined
+  const accessories = kit && bundle === `Комплект: ${kit.value}` && kit.value.length <= 40 && kit.value.split(', ').every(s => accessory.test(s))
+    ? kit.value : undefined
   const secondary = bundle && kit && kit.value.length > 40 && canFoldKit(kit.value) ? [bundle] : []
   if (bundle) extra.push(bundle)
   for (const [name, fact] of params) {
@@ -136,7 +149,7 @@ export function project(c: Match, fields: string[], number: number, rental = fal
   if (attributes) {
     // Only compact complete feed attributes, never fragments of seller prose.
     const parts = attributes.split(' · ').map(s => {
-      if (s === shownState && (s === 'Б/у' || s === 'Новое')) return ''
+      if (s === shownState && feedState.test(s)) return ''
       const feed = mobile && /^память (.+)$/iu.exec(s)
       const capacity = feed && memorySize(feed[1]!)
       if (capacity && capacity === size) {
@@ -152,7 +165,9 @@ export function project(c: Match, fields: string[], number: number, rental = fal
     })
     extra.unshift(...parts.filter(Boolean))
   }
-  return { card:c, number, ...projectTitle(title, params, fields), slots, notes, summary:extra.join(' · '), inlineState,
+  const feed = feedBrand.exec(c.title)?.[1], source = params.get('бренд')?.value
+  const brand = feed && source && feed !== source ? undefined : feed ?? source
+  return { card:c, number, ...projectTitle(title, params, fields), slots, notes, brand, accessories, summary:extra.join(' · '), inlineState,
     parts:inlineState ? [inlineState, ...extra] : extra, secondary, office, price:money(c) }
 }
 function formatFact({ label, value }: Fact) {
@@ -203,16 +218,20 @@ const shortLabels = new Map([
 
 function compactFact(part: string) {
   if (/^Процессор: Apple M\d(?: Pro| Max| Ultra)?$/iu.test(part)) return part.slice('Процессор: '.length)
+  const range = /^(?:Диагональ: )?(\d{1,2})" - (\d{1,2})"$/u.exec(part)
+  if (range) return `${range[1]}–${range[2]}″`
   const screen = /^Экран: (\d{1,2}(?:[.,]\d+)?) дюйм(?:а|ов)?( (?:Liquid )?Retina)?$/iu.exec(part)
   if (screen) return `${screen[1]}″${screen[2] ?? ''}`
   return part
 }
 
-function rowFacts(row: Row, common: Set<string>, many: boolean) {
+function rowFacts(row: Row, common: Set<string>, many: boolean, shortKits: boolean) {
   const parts = row.parts.filter(s => !common.has(s))
   const compact = many && parts.join(' · ').length > 40
   const brief: string[] = [], more: string[] = []
+  const kitSuffix = shortKits && row.accessories
   for (const part of parts) {
+    if (kitSuffix && part === `Комплект: ${kitSuffix}`) continue
     // Never clip a kit, move a warning or hide a conflicting capacity.
     if (compact && row.secondary.includes(part)) more.push(part)
     else brief.push(compactFact(part))
@@ -220,7 +239,8 @@ function rowFacts(row: Row, common: Set<string>, many: boolean) {
   const kit = brief.findIndex(s => s.startsWith('Комплект: '))
   if (kit >= 0) brief.push(...brief.splice(kit, 1))
   if (row.office) more.push(row.office.extra)
-  return { brief:brief.join(' · '), more:more.join(' · ') }
+  const text = brief.join(' · ')
+  return { brief:kitSuffix ? `${text ? text + ' ' : ''}+\u00a0${kitSuffix}` : text, more:more.join(' · ') }
 }
 
 export function table(rows: Row[], fields: string[], header: string, hints?: Map<number, string>, arrow = '') {
@@ -243,8 +263,8 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
   if (all) {
     // A generic feed title may remain intact on some rows. Count only
     // explicit atoms, not brand guesses inferred from a model name.
-    const brand = feedBrand.exec(first.card.title)?.[1]
-    if (brand && rows.some(r => r.parts.includes(brand)) && rows.every(r => feedBrand.exec(r.card.title)?.[1] === brand)) common.add(brand)
+    const brand = first.brand
+    if (brand && rows.some(r => r.parts.includes(brand) && feedBrand.test(r.card.title)) && rows.every(r => r.brand === brand)) common.add(brand)
     for (const attribute of ['Б/у', 'Новое', 'Wi-Fi']) {
       if (rows.some(r => r.parts.includes(attribute)) &&
           rows.every(r => r.parts.includes(attribute) || r.fields.includes(attribute))) common.add(attribute)
@@ -258,7 +278,8 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
   }
   const prefix = titles.shared || !all ? '' : rows.length === 2 ? 'У обоих: ' : 'У всех: '
   const caption = [titles.caption, shared.length && prefix + shared.join(' · ')].filter(Boolean).join(' · ')
-  const legend = [mark && '* Состояние не указано', holes && '— нет данных'].filter(Boolean).join(' · ')
+  const shortKits = rows.filter(r => r.accessories).length >= 2
+  const legend = [shortKits && '+ в комплекте', mark && '* Состояние не указано', holes && '— нет данных'].filter(Boolean).join(' · ')
   const heading = varying.map(f => shortLabels.get(f.label) ?? f.label).join(' · ')
   const priceLabel = esc((currency ?? 'Цена') + arrow)
   // Telegram has no responsive CSS. For wide comparisons use two columns
@@ -266,6 +287,8 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
   const stacked = !!heading && (!currency || varying.length > 2 || /\S{11}/u.test(heading) || rows.some(r =>
     /\S{11}/u.test(r.title) || r.notes.some(note => !hidden.has(note) && /\S{11}/u.test(note)) ||
     varying.some(({ i }) => /\S{11}/u.test(r.slots[i]?.value ?? ''))))
+  // Thin spaces leave room for the whole “128 ГБ · Б/у” on narrow screens.
+  const separator = stacked && varying.some(({i}) => fields[i] === 'состояние') ? '\u2009·\u2009' : ' · '
   let html = `<p>${header}</p><table striped>${caption ? `<caption>${esc(caption)}</caption>` : ''}`
   html += stacked ? `<tr><th align="left">Вариант · ${priceLabel}</th>`
     : `<tr><th align="right">${priceLabel}</th><th align="left">Вариант</th>`
@@ -274,7 +297,7 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
   for (let j = 0; j < rows.length; j++) {
     const r = rows[j]!
     const notes = r.notes.filter(s => !hidden.has(s))
-    const { brief, more } = rowFacts(r, common, all)
+    const { brief, more } = rowFacts(r, common, all, shortKits)
     const star = mark && r.notes.includes(unknown) ? '*' : ''
     const label = r.office?.label ?? titles.labels[j]!.replace(/^:\s+(?=\d)/u, '')
     if (more) extras.push(`<b>№ ${r.number}</b> ${esc(more)}`)
@@ -291,7 +314,7 @@ export function table(rows: Row[], fields: string[], header: string, hints?: Map
     html += '</td>'
     if (heading) {
       const cells = varying.map(({ i }) => valueText(r.slots[i]?.value))
-      html += `<td valign="top">${esc(cells.join(' · '))}</td>`
+      html += `<td valign="top">${esc(cells.join(separator))}</td>`
     }
     html += '</tr>'
   }

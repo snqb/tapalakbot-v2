@@ -119,3 +119,21 @@ test('Lalafo type 1 needs explicit non-negotiable terms for a price and capacity
     expect(comparePair(other, right, noPlan).html).not.toContain('+2 200')
   }
 })
+
+test('compare complete device volumes consistently with the catalog and withhold a conflicting delta', () => {
+  const a = {...tablet(first,'Apple iPad 9',''),params:{'Объём памяти':'64 GB'}}
+  const b = {...tablet(second,'Планшет','Объем памяти: 128 ГБ'),params:{'Объем памяти':'128 ГБ'}}
+  expect(comparePair(a,b,noPlan).html).toContain('№ 21: +2 200 сом · +64 ГБ')
+  const byVolume = {...noPlan,compareBy:['Объём памяти']}
+  const {html} = comparePair(a,b,byVolume)
+  expect(html).toContain('№ 21: +2 200 сом · +64 ГБ')
+  expect(html.match(/128 ГБ/g)).toHaveLength(1)
+  expect(comparePair({...a,desc:'Память: 32 ГБ'},b,byVolume).html).not.toMatch(/[+−]\d+ ГБ/)
+  const conflict = comparePair({...a,desc:'Память: 32 ГБ'},b,noPlan).html
+  expect(conflict).toContain('Память: расхождение (32 ГБ и 64 ГБ)')
+  expect(conflict).not.toMatch(/[+−]\d+ ГБ/)
+  const twoClaims = comparePair({...a,desc:'Память: 32 ГБ\nОбъём памяти: 64 GB'},b,noPlan).html
+  expect(twoClaims).toContain('«Память: 32 ГБ» и «Память: 64 GB»')
+  expect(twoClaims).not.toMatch(/[+−]\d+ ГБ/)
+  expect(comparePair({...a,title:'Ноутбук'},b,noPlan).html).not.toMatch(/[+−]\d+ ГБ/)
+})

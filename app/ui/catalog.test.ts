@@ -386,8 +386,79 @@ test('moving condition out of the title keeps the exact display, processor, kit 
     desc:'iPad Air 5 (2022)\nПроцессор: Apple M1\nПамять: 64 ГБ\nЭкран: 10,9 дюйма Liquid Retina\nВ комплекте оригинальный кабель\nБлок питания отсутствует.',
   })
   const {html} = draw([card],['Память','Состояние'])
-  expect(html).toContain('64 ГБ · Б/у')
+  expect(html).toContain('64 ГБ\u2009·\u2009Б/у')
   expect(html).toContain('Apple M1 · 10,9″ Liquid Retina')
   expect(html).toContain('оригинальный кабель')
   expect(html).toContain('Блок питания отсутствует.')
+})
+
+test('mobile volume and new condition fill their own slots on feed and seller titles', () => {
+  const cards = [
+    make(1,{title:'Планшет, Apple, память 128 ГБ, 10" - 11", 5G, Новый, Классический цвет - Синий',params:{Состояние:'Новый'}}),
+    make(2,{title:'Apple iPad 10-го поколения',params:{Бренд:'Apple','Объём памяти':'64 GB'},desc:'Память 64 ГБ, доступно ~51,26 ГБ'}),
+    make(3,{title:'Другой заголовок',comparisonParams:[{name:'Тип планшета',value:'Классический'},{name:'Объем памяти',value:'32 ГБ'}]}),
+    make(4,{title:'Планшет, Apple, 4G (LTE), Б/у',desc:'iPad Air 4 sim на 256гб'}),
+  ]
+  const snapshot = structuredClone(cards)
+  const rows = draw(cards,['Память','Состояние']).html.split('<tr><td')
+  expect(rows[1]).toContain('>Планшет Apple</a>')
+  expect(rows[1]).toContain('10–11″ · 5G · Синий')
+  expect(rows[1]).toContain('>128 ГБ · Новый</td>')
+  expect(rows[1]!.match(/Новый/g)).toHaveLength(1)
+  expect(rows[2]).toContain('>64 ГБ (доступно ~51,26 ГБ) · —</td>')
+  expect(rows[3]).toContain('>32 ГБ · —</td>')
+  expect(rows[4]).toContain('>iPad Air 4 sim</a>')
+  expect(rows[4]).toContain('>256 ГБ · Б/у</td>')
+  expect(cards).toEqual(snapshot)
+})
+
+test('only explicit device storage qualifies; conflicting source values and qualifications stay visible', () => {
+  const title = 'Apple iPad 9'
+  const cards = [
+    make(1,{title,desc:'Объём памяти: 128 ГБ'}),
+    make(2,{title,params:{'Объем памяти':'256 ГБ'},desc:'Объем памяти: 64 ГБ'}),
+    make(3,{title:'Планшет, память 32 ГБ, Б/у',params:{'Объём памяти':'64 GB'}}),
+    make(4,{title,params:{'Объем памяти':'128','Оперативная память':'8 ГБ'}}),
+    make(5,{title:'Ноутбук',params:{'Объём памяти':'16 ГБ'}}),
+    make(6,{title,desc:'Дополнительно:\nОбъем памяти: 128 ГБ'}),
+    make(7,{title,desc:'Объём памяти: 128 ГБ\nтолько за доплату'}),
+    make(8,{title,desc:'В комплекте:\n- Объём памяти: 64 ГБ'}),
+    make(9,{title,params:{'Объём памяти':'до 512 ГБ'}}),
+  ]
+  const rows = draw(cards,['Память']).html.split('<tr><td')
+  expect(rows[1]).toContain('>128 ГБ</td>')
+  expect(rows[2]).toContain('Объем памяти: 256 ГБ')
+  expect(rows[2]).toContain('>64 ГБ</td>')
+  expect(rows[3]).toContain('32 ГБ')
+  expect(rows[3]).toContain('Объём памяти: 64 GB')
+  for (const row of rows.slice(3)) expect(row).toContain('>—</td>')
+})
+
+test('only complete, short, positive accessory lists use the page key; never hide seller terms', () => {
+  const kit = (n: number, value: string) => make(n,{params:{Комплектация:value}})
+  const limits = ['Чехол за доплату','по фото: Зарядка','Кабель не работает','Без блока питания','Зарядка или чехол']
+  const cards = [kit(1,'Чехол'),kit(2,'Зарядка, Стилус'),...limits.map((s,i)=>kit(i+3,s))]
+  const {html} = draw(cards)
+  expect(html).toContain('+\u00a0Чехол')
+  expect(html).toContain('+\u00a0Зарядка, Стилус')
+  expect(html.match(/\+ в комплекте/g)).toHaveLength(1)
+  for (const text of limits) expect(html.split('</table>')[0]).toContain(`Комплект: ${text}`)
+  expect(draw(cards.slice(1)).html).toContain('Комплект: Зарядка, Стилус')
+  expect(draw(cards,[],0,true).html).toContain('Комплект: Чехол')
+  expect(draw(cards,['Комплектация']).html).not.toContain('+ в комплекте')
+})
+
+test('an explicit source brand can complete a page caption, but a guessed or conflicting brand cannot', () => {
+  const first = make(1,{title:'Планшет, Apple, Wi-Fi, Б/у',desc:'iPad Air 3'})
+  const second = make(2,{title:'Apple iPad 9',params:{Бренд:'Apple'}})
+  expect(draw([first,second]).html).toContain('У обоих: Apple')
+  for (const params of [{},{Бренд:'Samsung'}]) {
+    expect(draw([first,{...second,params}]).html).not.toContain('У обоих: Apple')
+    expect(draw([{...first,params:{Бренд:'Samsung'}},second]).html).not.toContain('У обоих: Apple')
+  }
+})
+
+test('a narrow comparison keeps the condition beside the capacity without extra tags', () => {
+  const {html} = draw([make(1,{title:'Планшет, память 128 ГБ, Б/у',params:{Гарантия:'Продолжительная'}})],['Память','Состояние','Гарантия'])
+  expect(html).toContain('128 ГБ\u2009·\u2009Б/у\u2009·\u2009Продолжительная</td>')
 })

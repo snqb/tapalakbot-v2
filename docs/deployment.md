@@ -87,6 +87,8 @@ Requested specifications that vary appear once in a separate column, in the requ
 
 When memory or condition is requested, complete mobile feed attributes can fill otherwise empty comparison cells. A specific mobile model ending in “на 64 ГБ” can supply its capacity. Never infer storage from a card slot, optional upgrade, free space or an accessory. Preserve a conflicting seller value beside the linked listing. A structured condition belongs in the comparison once, not under the title as well.
 
+For mobile devices, “Объём памяти” with an explicit unit also supplies storage in the table and pair comparison. Do not use a conflicting capacity for a numeric difference. A page with multiple simple accessory lists uses “+” for included items and explains it once. Keep seller conditions, damaged accessories and “по фото” in full.
+
 Explicit model names and specifications from the seller's description can supplement generic headings and missing parameters. The original description remains available in the listing. Source prices, links and selection are unchanged. Same-model listings can share an exact title prefix above the list. Each link keeps distinguishing details, including any title value that disagrees with the comparison fields.
 
 Seller bundle lists stay together, including qualifications such as “по фото”. A drive in an accessories list does not count as an installed drive. The short view prioritizes missing parts, included accessories and measurements over general praise.
